@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# 本地配置与密钥
+.env
+
+# 运行时产物：上传文件、Chroma 向量库
+data/
+
+# 测试与工具缓存
+.pytest_cache/

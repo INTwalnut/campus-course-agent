@@ -1,23 +1,48 @@
-"""FastMCP Streamable HTTP 服务。在 backend/ 下执行：python mcp_server.py"""
+"""FastMCP Streamable HTTP 服务。在 backend/ 下执行：python mcp_server.py
 
+三个工具共用同一份鉴权方式：用户身份由后端透传的 Authorization 决定，
+模型既不填写也不应该看到 user_id；保存学习计划额外要求本轮轮次 ID。
+"""
+
+import logging
+import re
 from typing import Annotated
+
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_http_headers
 from pydantic import Field
+
+from app.common.exceptions import BusinessException
 from app.config import settings
 from app.database import SessionLocal
 from app.dependencies.mcp_auth import user_id_form_authorization
+from app.services import rag_service, study_plan_service
 from app.services.schedule_service import list_schedules_as_dict
+
+logger = logging.getLogger(__name__)
 
 mcp = FastMCP("campus-course-agent")
 
+# uuid4().hex：32 位小写十六进制
+TURN_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _headers() -> dict:
+    """FastMCP 把当前请求头放在 context 里，键名大小写不固定。"""
+    return {key.lower(): value for key, value in (get_http_headers() or {}).items()}
+
 
 def _current_user_id() -> int:
-    """从当前的HTTP的请求头拿到authorization 然后解析出 user_id"""
+    """从当前的 HTTP 请求头拿到 authorization 然后解析出 user_id。"""
+    return user_id_form_authorization(_headers().get("authorization"))
 
-    headers = get_http_headers() or {}
-    auth = headers.get("authorization") or headers.get("Authorization")
-    return user_id_form_authorization(auth)
+
+def _current_turn_id() -> str:
+    """本轮对话的轮次 ID，缺失或格式不对时明确拒绝，避免退化成“每次都能存”。"""
+    turn_id = (_headers().get("x-chat-turn-id") or "").strip()
+    if not TURN_ID_PATTERN.match(turn_id):
+        raise BusinessException(message="缺少有效的对话轮次标识，无法保存计划", code=400)
+    return turn_id
 
 
 @mcp.tool()
@@ -29,7 +54,7 @@ def get_my_schedules(
         ),
     ] = None,
 ) -> dict:
-    """查询当前登录用户个人的课程列表"""
+    """查询当前登录用户自己的课程表（每次返回一节课的记录）。学生查“我明天有什么课/这周有几门课”，或需要按课程与时间安排学习计划时调用。identity 由 MCP 从 Authorization 自动确定，不需要传用户 ID。"""
     try:
         user_id = _current_user_id()
         db = SessionLocal()
@@ -38,8 +63,57 @@ def get_my_schedules(
             return {"items": items, "count": len(items)}
         finally:
             db.close()
+    except BusinessException as exc:
+        return {"error": exc.message, "items": []}
     except Exception as exc:
-        return {"error": f"查询课表失败 {exc}", "items": []}
+        logger.exception("查询课表失败")
+        return {"error": f"查询课表失败：{exc}", "items": []}
+
+
+@mcp.tool()
+def search_course_docs(
+    query: Annotated[str, Field(description="要从课程资料中检索的问题或关键词")],
+) -> dict:
+    """只读检索管理员已上传的课程资料，返回最相近的片段与来源文件名。用户身份由 MCP 从 Authorization 自动确定，不需要传用户 ID。"""
+    try:
+        _current_user_id()
+    except BusinessException as exc:
+        return {"error": exc.message, "items": []}
+
+    result = rag_service.search_docs(query)
+    if not result["ok"]:
+        return {"error": result["error"], "items": []}
+    return {"items": result["items"], "count": len(result["items"])}
+
+
+@mcp.tool()
+def save_study_plan(
+    content: Annotated[
+        str, Field(description="要保存的完整学习计划正文，含日期、任务与时长")
+    ],
+) -> dict:
+    """把整理好的学习计划保存到当前登录用户自己的学习计划里。只有用户明确要求“保存”时才调用；用户身份由 MCP 从 Authorization 自动确定，不需要传用户 ID；同一轮对话最多保存一次。"""
+    try:
+        user_id = _current_user_id()
+        turn_id = _current_turn_id()
+    except BusinessException as exc:
+        return {"error": exc.message, "saved": False}
+
+    db = SessionLocal()
+    try:
+        row = study_plan_service.create_plan_for_turn(db, user_id, content, turn_id)
+        return {
+            "saved": True,
+            "plan_id": row.id,
+            "create_time": row.create_time.isoformat() if row.create_time else None,
+        }
+    except BusinessException as exc:
+        return {"error": exc.message, "saved": False}
+    except Exception as exc:
+        logger.exception("保存学习计划失败")
+        return {"error": f"保存学习计划失败：{exc}", "saved": False}
+    finally:
+        db.close()
 
 
 if __name__ == "__main__":

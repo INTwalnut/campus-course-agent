@@ -14,6 +14,6 @@ class Schedule(Base):
     class_date: Mapped[date] = mapped_column(Date, comment="上课日期", nullable=False)
     period: Mapped[str] = mapped_column(String(50), comment="节次", nullable=False)
     course_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("courses.id"), comment="课程ID", nullable=False
+        Integer, ForeignKey("course.id"), comment="课程ID", nullable=False
     )
     location: Mapped[str] = mapped_column(String(100), comment="地点", nullable=True)

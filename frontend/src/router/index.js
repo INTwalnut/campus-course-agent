@@ -17,7 +17,13 @@ const router = createRouter({
           name: 'ScheduleManage',
           component: () => import('@/views/ScheduleManage.vue')
         },
+        {
+          path: 'documents',
+          name: 'Documents',
+          component: () => import('@/views/Documents.vue')
+        },
         { path: 'home', name: 'Home', component: () => import('@/views/Home.vue') },
+        { path: 'chat', name: 'Chat', component: () => import('@/views/Chat.vue') },
         { path: 'profile', name: 'Profile', component: () => import('@/views/Profile.vue') },
         { path: 'password', name: 'Password', component: () => import('@/views/Password.vue') },
         { path: 'user', name: 'User', component: () => import('@/views/User.vue') },

@@ -15,6 +15,23 @@ class Settings(BaseSettings):
     MCP_PORT: int = 8001
     MCP_PATH: str = "/mcp"
 
+    LLM_BASE_URL: str = "https://api.deepseek.com"
+    LLM_API_KEY: str = ""
+    LLM_MODEL_NAME: str = "deepseek-flash"
+
+    # 向量模型与对话模型分开配置：DeepSeek 只提供对话模型，向量模型需要另配
+    EMBEDDING_API_KEY: str = ""
+    EMBEDDING_BASE_URL: str = "https://api.siliconflow.cn/v1"
+    EMBEDDING_MODEL: str = "BAAI/bge-m3"
+
+    # Chroma 以独立服务运行，FastAPI 通过 HTTP 客户端访问
+    CHROMA_HOST: str = "127.0.0.1"
+    CHROMA_PORT: int = 8002
+    CHROMA_COLLECTION: str = "course_docs"
+    # 14 是本节的演示预算：当前简单图为 6 次“模型→工具”往返及最终回答留出步数。
+    # 不是框架默认值；增加中间件或改变执行图后，需要重新验证预算
+    AGENT_RECURSION_LIMIT: int = 14
+
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env", env_file_encoding="utf-8"
     )
@@ -40,3 +57,19 @@ ALLOWED_EXTENSIONS = {
     ".xlsx",
     ".zip",
 }
+
+# 知识库文档：保存原文件的目录，以及可入库（能提取纯文本）的格式
+KB_DIR = BASE_DIR / "data" / "kb"
+KB_DIR.mkdir(parents=True, exist_ok=True)
+
+KB_ALLOWED_EXTENSIONS = {".txt", ".md", ".pdf", ".docx"}
+
+# 分块参数：单块 500 字符、相邻块重叠 50 字符
+KB_CHUNK_SIZE = 500
+KB_CHUNK_OVERLAP = 50
+
+# 一次检索返回的片段数
+KB_SEARCH_TOP_K = 3
+
+# 单条学习计划内容的长度上限
+STUDY_PLAN_MAX_LENGTH = 2000

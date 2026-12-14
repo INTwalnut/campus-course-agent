@@ -9,8 +9,8 @@ from app.services import mcp_client_service
 router = APIRouter(prefix="/mcp", tags=["MCP服务调试"])
 
 
-@router.get("/my-shedules")
-async def get_my_shedules_by_mcp(
+@router.get("/my-schedules")
+async def get_my_schedules_by_mcp(
     _user: Annotated[User, Depends(get_current_user)],
     request: Request,
     date: Annotated[str | None, Query(description="YYYY-MM-DD， 不传返回全部")] = None,
