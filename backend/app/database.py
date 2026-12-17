@@ -1,9 +1,25 @@
 from sqlalchemy.orm import sessionmaker, DeclarativeBase, Mapped, mapped_column
 from sqlalchemy import create_engine, DateTime
+from sqlalchemy.pool import StaticPool
 from app.config import settings
 from datetime import datetime
 
-engine = create_engine(settings.DATABASE_URL)
+
+def _build_engine(database_url: str):
+    """按数据库类型创建引擎。
+
+    SQLite 仅用于测试/本地轻量运行：同步路由在线程池中执行，需要关闭线程检查；
+    内存库用 StaticPool 让所有会话共享同一条连接。
+    """
+    if database_url.startswith("sqlite"):
+        options = {"connect_args": {"check_same_thread": False}}
+        if ":memory:" in database_url or database_url.rstrip("/") == "sqlite:":
+            options["poolclass"] = StaticPool
+        return create_engine(database_url, **options)
+    return create_engine(database_url)
+
+
+engine = _build_engine(settings.DATABASE_URL)
 
 # 数据库session会话的连接工厂
 SessionLocal = sessionmaker(bind=engine, autoflush=False)

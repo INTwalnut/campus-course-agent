@@ -114,6 +114,19 @@ frontend/src/
 sql/backend.sql     完整表结构 + 演示数据
 ```
 
+## 测试
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt
+pytest --cov=app.services --cov-report=term-missing
+```
+
+测试使用内存 SQLite（不依赖 MySQL / Chroma / MCP 进程），外部模型调用用 monkeypatch 替换为假实现；
+覆盖鉴权与越权、数据隔离、上传整批回滚、SSE 事件协议、同轮幂等与递归上限等场景。
+GitHub Actions 在每次 push 时自动执行同一套测试，并要求核心 service 覆盖率不低于 70%。
+
 ## 常见问题
 
 - **上传报「Chroma 向量库不可用」**：Chroma 没启动，先在 backend 目录执行 `chroma run --path data/chroma --port 8002`。
