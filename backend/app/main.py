@@ -4,8 +4,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from app.config import UPLOAD_DIR
+from app.database import Base, SessionLocal, engine
 from app.models.user import User
-from app.database import Base, engine
+from app.services import ingest_service
 from app.api import api
 from starlette.middleware.cors import CORSMiddleware
 from app.common.exceptions import (
@@ -27,7 +28,20 @@ Base.metadata.create_all(bind=engine)  # 自动帮我们创数据库表
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 启动项目开启异步的扫描任务
+    # 启动时回收上次进程中断留下的入库任务：租约过期的 parsing/embedding
+    # 与长时间未被消费的 pending 统一标记为 failed，管理员重新入库即可重试
+    try:
+        db = SessionLocal()
+        try:
+            recovered = ingest_service.recover_stale_documents(db)
+            if recovered:
+                logging.getLogger(__name__).info(
+                    "启动时回收中断的入库任务 %s 条", recovered
+                )
+        finally:
+            db.close()
+    except Exception:
+        logging.getLogger(__name__).exception("启动时回收入库任务失败")
     yield
 
 

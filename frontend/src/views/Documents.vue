@@ -54,11 +54,29 @@
             <el-tag v-else type="info" size="small">通用资料</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="入库状态" width="110">
+        <el-table-column label="入库状态" width="190">
           <template #default="{ row }">
-            <el-tag :type="row.ingested ? 'success' : 'warning'" size="small">
-              {{ row.ingested ? '已入库' : '未入库' }}
-            </el-tag>
+            <div class="status-cell">
+              <el-tag :type="statusMeta(row.status).type" size="small">
+                {{ statusMeta(row.status).text }}
+              </el-tag>
+              <span v-if="isActive(row)" class="status-progress">{{ row.progress }}%</span>
+            </div>
+            <el-progress
+              v-if="isActive(row)"
+              :percentage="row.progress"
+              :stroke-width="4"
+              :show-text="false"
+              class="status-bar"
+            />
+            <el-tooltip
+              v-if="row.status === 'failed' && row.error_message"
+              :content="row.error_message"
+              placement="top"
+              :show-after="200"
+            >
+              <div class="status-error">{{ row.error_message }}</div>
+            </el-tooltip>
           </template>
         </el-table-column>
         <el-table-column label="上传时间" width="180">
@@ -67,10 +85,22 @@
         <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
             <el-button type="primary" link @click="openPreview(row)">预览</el-button>
-            <el-button type="warning" link :disabled="busy" @click="handleReingest(row)">
+            <el-button
+              type="warning"
+              link
+              :disabled="busy || isActive(row)"
+              @click="handleReingest(row)"
+            >
               重新入库
             </el-button>
-            <el-button type="danger" link @click="handleDelete(row)">删除</el-button>
+            <el-button
+              type="danger"
+              link
+              :disabled="isActive(row)"
+              @click="handleDelete(row)"
+            >
+              删除
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -100,7 +130,7 @@
 <script setup>
 defineOptions({ name: 'Documents' })
 
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   deleteDocumentApi,
@@ -110,6 +140,17 @@ import {
   uploadDocumentsApi
 } from '@/api/document'
 import { listCoursesApi } from '@/api/course'
+
+// 异步入库状态机：pending → parsing → embedding → ready / failed
+const STATUS_META = {
+  pending: { text: '等待入库', type: 'info' },
+  parsing: { text: '解析中', type: 'warning' },
+  embedding: { text: '向量化中', type: 'warning' },
+  ready: { text: '已入库', type: 'success' },
+  failed: { text: '入库失败', type: 'danger' }
+}
+const ACTIVE_STATUSES = ['pending', 'parsing', 'embedding']
+const POLL_INTERVAL = 1500
 
 const tableData = ref([])
 const fileList = ref([])
@@ -152,6 +193,53 @@ function clampPage() {
   if (page.value > maxPage) page.value = maxPage
 }
 
+function statusMeta(status) {
+  return STATUS_META[status] || { text: status || '未知', type: 'info' }
+}
+
+function isActive(row) {
+  return ACTIVE_STATUSES.includes(row.status)
+}
+
+function hasActive() {
+  return tableData.value.some(isActive)
+}
+
+// 轮询：存在未完成入库的文档时每隔 1.5 秒刷新列表，全部完成或离开页面后停止
+let pollTimer = null
+let polling = false
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+function ensurePolling() {
+  if (!hasActive()) {
+    stopPolling()
+    return
+  }
+  if (pollTimer) return
+  pollTimer = setInterval(refreshStatus, POLL_INTERVAL)
+}
+
+async function refreshStatus() {
+  if (polling) return
+  polling = true
+  try {
+    const res = await listDocumentsApi()
+    tableData.value = res.data || []
+    clampPage()
+  } catch {
+    // 单次轮询失败不打断页面，下个周期继续
+  } finally {
+    polling = false
+    if (!hasActive()) stopPolling()
+  }
+}
+
 async function loadCourses() {
   try {
     const res = await listCoursesApi()
@@ -169,6 +257,7 @@ async function load() {
     clampPage()
   } finally {
     loading.value = false
+    ensurePolling()
   }
 }
 
@@ -181,7 +270,7 @@ async function handleUpload() {
   uploading.value = true
   try {
     const res = await uploadDocumentsApi(files, courseId.value)
-    ElMessage.success(res.message || '上传成功')
+    ElMessage.success(res.message || '已上传，正在后台入库')
     fileList.value = []
     await load()
   } catch {
@@ -212,8 +301,8 @@ async function openPreview(row) {
 async function handleReingest(row) {
   busy.value = true
   try {
-    await reingestDocumentApi(row.id)
-    ElMessage.success('已重新入库')
+    const res = await reingestDocumentApi(row.id)
+    ElMessage.success(res.message || '已提交重新入库')
     await load()
   } catch {
     // 拦截器已提示
@@ -244,6 +333,10 @@ async function handleDelete(row) {
 onMounted(() => {
   load()
   loadCourses()
+})
+
+onBeforeUnmount(() => {
+  stopPolling()
 })
 </script>
 
@@ -283,6 +376,26 @@ onMounted(() => {
   margin-top: 12px;
   display: flex;
   justify-content: flex-end;
+}
+.status-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.status-progress {
+  font-size: 12px;
+  color: #909399;
+}
+.status-bar {
+  margin-top: 4px;
+}
+.status-error {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #f56c6c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .preview-meta {
   margin-bottom: 8px;

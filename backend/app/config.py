@@ -43,6 +43,18 @@ class Settings(BaseSettings):
     # 教学周：第 1 周所在周的周一（YYYY-MM-DD）；留空时默认取最近一个 9 月 1 日所在周的周一
     SEMESTER_START_DATE: str = ""
 
+    # 文档异步入库：
+    # - local：请求结束后用 FastAPI BackgroundTasks 在进程内执行（零外部依赖，
+    #   但随进程重启丢失、无法多实例消费，适合开发与单实例部署）；
+    # - redis：上传只把文档 ID 写入 Redis 列表，由独立进程 python ingest_worker.py
+    #   消费，可多实例部署；任务状态仍以数据库为准，队列只负责唤醒。
+    INGEST_QUEUE_BACKEND: str = "local"
+    REDIS_URL: str = ""
+    INGEST_REDIS_QUEUE: str = "campus:ingest"
+    # 任务租约（秒）：worker 领取后按阶段续期，过期仍未推进视为进程中断，
+    # 由扫描恢复为 failed，避免文档永远停在 parsing / embedding。
+    INGEST_LEASE_SECONDS: int = 1800
+
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env", env_file_encoding="utf-8"
     )

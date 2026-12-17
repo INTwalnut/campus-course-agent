@@ -245,18 +245,25 @@ def delete_by_doc_id(doc_id: int) -> None:
     _raw_store().delete(where={"doc_id": str(doc_id)})
 
 
-def ingest_kb_file(
-    path: Path, source: str, doc_id: int, course_id: int | None = None
-) -> int:
-    """把一份资料写入共享向量库，返回写入的片段数。
-
-    元数据包含 doc_id / chunk_index / course_id，检索时可据此按课程过滤并溯源。
-    """
+def prepare_chunks(path: Path) -> list[str]:
+    """解析文档并切分为检索片段（入库第一阶段，不调用向量模型）。"""
     text = extract_document_text(path)
     chunks = _split_text(text)
     if not chunks:
         raise BusinessException(message="文档内容过短，无法切分为可检索的片段")
+    return chunks
 
+
+def embed_chunks(
+    doc_id: int, source: str, chunks: list[str], course_id: int | None = None
+) -> int:
+    """把已切好的片段写入共享向量库（入库第二阶段），返回写入的片段数。
+
+    元数据包含 doc_id / chunk_index / course_id，检索时可据此按课程过滤并溯源；
+    写入前先清理同一 doc_id 的旧片段，保证重复入库不会产生重复向量。
+    """
+    if not chunks:
+        raise BusinessException(message="文档内容过短，无法切分为可检索的片段")
     ids = [f"doc-{doc_id}-chunk-{index}" for index in range(len(chunks))]
     metadatas = [
         {
@@ -277,6 +284,17 @@ def ingest_kb_file(
         logger.exception("写入向量库失败：doc_id=%s", doc_id)
         raise BusinessException(message=_connect_hint()) from exc
     return len(chunks)
+
+
+def ingest_kb_file(
+    path: Path, source: str, doc_id: int, course_id: int | None = None
+) -> int:
+    """同步完成解析与向量化（供评测脚本/命令行工具复用）。
+
+    接口上传走 ingest_service 的两阶段状态机，内部同样调用 prepare_chunks 与 embed_chunks。
+    """
+    chunks = prepare_chunks(path)
+    return embed_chunks(doc_id, source, chunks, course_id=course_id)
 
 
 # ---------------------------------------------------------------- 混合检索

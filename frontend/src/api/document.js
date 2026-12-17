@@ -28,11 +28,17 @@ export function previewDocumentApi(id) {
   })
 }
 
+export function getDocumentApi(id) {
+  return request({
+    url: `/api/documents/${id}`,
+    method: 'get'
+  })
+}
+
 export function reingestDocumentApi(id) {
   return request({
     url: `/api/documents/${id}/reingest`,
-    method: 'post',
-    timeout: 120000
+    method: 'post'
   })
 }
 

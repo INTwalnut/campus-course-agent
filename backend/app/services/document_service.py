@@ -1,4 +1,8 @@
-"""知识库文档的保存、读取、删除与重新入库。"""
+"""知识库文档的保存、读取、删除与异步入库登记。
+
+上传请求内只做校验与流式分块写盘，文档以 pending 状态落库后立即返回；
+解析与向量化由 ingest_service 在后台任务里按状态机推进（见 ingest_service）。
+"""
 
 import logging
 import os
@@ -19,7 +23,7 @@ from app.models.course import Course
 from app.models.kb_document import KbDocument
 from app.models.vector_cleanup_task import VectorCleanupTask
 from app.schemas.document import DocumentPreviewResponse
-from app.services import rag_service
+from app.services import ingest_service, rag_service
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +37,8 @@ def document_path(rel_path: str) -> Path:
 
 
 def list_documents(db: Session) -> list[KbDocument]:
-    """按上传时间倒序列出全部文档。"""
+    """按上传时间倒序列出全部文档；顺带回收超时的入库任务，打开页面即可自愈。"""
+    ingest_service.recover_stale_documents(db)
     return db.query(KbDocument).order_by(KbDocument.id.desc()).all()
 
 
@@ -110,11 +115,10 @@ def _validate_course(db: Session, course_id: int | None) -> int | None:
 def upload_documents(
     db: Session, files: list[UploadFile], course_id: int | None = None
 ) -> list[KbDocument]:
-    """保存上传的文件并立即入库。
+    """校验并流式保存上传文件，登记为 pending 文档后立即返回（不等待解析与向量化）。
 
-    整批要么全部成功，要么全部回滚：任一文件校验或入库失败时，
-    已写入的向量逐个 delete_by_doc_id 补偿，已落盘的文件与数据库记录一并清理，
-    避免出现「列表里有、检索不到」或「列表里没有、向量还在」。
+    整批校验或写盘失败时全部回滚：已落盘的文件逐个删除、数据库不留下记录，
+    避免出现「列表里有但文件缺失」的半成品；入库阶段的失败由后台任务记录为 failed。
     course_id 用于把整批资料绑定到某门课程（写入向量元数据），为空表示通用资料。
     """
     if not files:
@@ -122,7 +126,6 @@ def upload_documents(
     course_id = _validate_course(db, course_id)
 
     saved_paths: list[Path] = []
-    ingested_doc_ids: list[int] = []
     rows: list[KbDocument] = []
     names: set[str] = set()
 
@@ -150,7 +153,7 @@ def upload_documents(
             if exists:
                 raise BusinessException(message=f"已存在同名文档：{original_name}")
 
-            # 先 seek 量大小再落盘：空文件或超限文件不会在磁盘留下半成品
+            # 先量大小再落盘：空文件或超限文件不会在磁盘留下半成品
             size = _upload_size(upload)
             if size == 0:
                 raise BusinessException(message=f"文件不能为空：{original_name}")
@@ -172,28 +175,12 @@ def upload_documents(
                 size=written,
                 ext=ext,
                 ingested=False,
+                status=ingest_service.STATUS_PENDING,
+                progress=ingest_service.PROGRESS_PENDING,
                 course_id=course_id,
             )
             db.add(row)
             rows.append(row)
-
-        # 先落库拿到 ID，向量片段的 ID 里需要用到文档 ID
-        db.flush()
-
-        for row in rows:
-            try:
-                rag_service.ingest_kb_file(
-                    document_path(row.rel_path),
-                    row.original_name,
-                    row.id,
-                    course_id=row.course_id,
-                )
-            except BusinessException as exc:
-                raise BusinessException(
-                    message=f"{row.original_name} 入库失败：{exc.message}"
-                ) from exc
-            row.ingested = True
-            ingested_doc_ids.append(row.id)
 
         db.commit()
         for row in rows:
@@ -201,14 +188,6 @@ def upload_documents(
         return rows
     except Exception:
         db.rollback()
-        # 补偿：已写入的向量逐个删除；补偿本身失败只记日志，不覆盖原始异常
-        for doc_id in ingested_doc_ids:
-            try:
-                rag_service.delete_by_doc_id(doc_id)
-            except Exception:
-                logger.warning(
-                    "回滚补偿删除向量失败：doc_id=%s", doc_id, exc_info=True
-                )
         for path in saved_paths:
             try:
                 path.unlink(missing_ok=True)
@@ -217,34 +196,16 @@ def upload_documents(
         raise
 
 
-def reingest_document(db: Session, doc_id: int) -> KbDocument:
-    """对已存在的文档重新切块入库（改了分块参数或换向量模型时使用）。"""
-    row = get_document(db, doc_id)
-    try:
-        rag_service.ingest_kb_file(
-            document_path(row.rel_path),
-            row.original_name,
-            row.id,
-            course_id=row.course_id,
-        )
-    except BusinessException as exc:
-        raise BusinessException(
-            message=f"{row.original_name} 重新入库失败：{exc.message}"
-        ) from exc
-    row.ingested = True
-    _clear_cleanup_task(db, row.id)
-    db.commit()
-    db.refresh(row)
-    return row
-
-
 def delete_document(db: Session, doc_id: int) -> None:
     """删除文档：先清理向量，再删记录与磁盘文件。
 
-    向量清理失败时保留记录与磁盘文件，把 ingested 置为 False 并登记待清理任务，
+    正在入库（pending / parsing / embedding）的文档不允许删除，避免 worker 与删除并发；
+    向量清理失败时保留记录与磁盘文件，状态置为 failed 并登记待清理任务，
     管理员稍后再次删除即可重试；重试成功后待清理任务一并删除。
     """
     row = get_document(db, doc_id)
+    if row.status in ingest_service.ACTIVE_STATUSES:
+        raise BusinessException(message="文档正在入库中，请等待入库完成后再删除")
     try:
         rag_service.delete_by_doc_id(row.id)
     except Exception as exc:
@@ -252,6 +213,8 @@ def delete_document(db: Session, doc_id: int) -> None:
             "删除向量失败，文档标记为待清理：doc_id=%s", doc_id, exc_info=True
         )
         row.ingested = False
+        row.status = ingest_service.STATUS_FAILED
+        row.error_message = "向量库暂不可用，删除未完成，请稍后重试"
         _record_cleanup_task(db, row, exc)
         db.commit()
         raise BusinessException(
