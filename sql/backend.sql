@@ -85,6 +85,45 @@ CREATE TABLE kb_documents (
 	UNIQUE (original_name)
 )COMMENT='知识库文档';
 
+CREATE TABLE chat_turns (
+	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
+	user_id INTEGER NOT NULL COMMENT '用户ID', 
+	conversation_id VARCHAR(64) NOT NULL COMMENT '会话ID', 
+	turn_id VARCHAR(32) NOT NULL COMMENT '轮次ID', 
+	question TEXT NOT NULL COMMENT '用户问题', 
+	answer TEXT COMMENT '最终回答（失败时为空）', 
+	tools_called JSON COMMENT '本轮调用的工具名（去重，按首次出现顺序）', 
+	latency_ms INTEGER NOT NULL COMMENT '整轮耗时（毫秒）', 
+	prompt_tokens INTEGER COMMENT '提示词 token 数', 
+	completion_tokens INTEGER COMMENT '生成 token 数', 
+	status VARCHAR(20) NOT NULL COMMENT '状态：success / error', 
+	error_message VARCHAR(500) COMMENT '失败原因', 
+	create_time DATETIME NOT NULL COMMENT '创建时间', 
+	update_time DATETIME NOT NULL COMMENT '更新时间', 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(user_id) REFERENCES users (id)
+)COMMENT='对话轮次追踪';
+CREATE INDEX ix_chat_turns_user_id ON chat_turns (user_id);
+CREATE INDEX ix_chat_turns_conversation_id ON chat_turns (conversation_id);
+CREATE INDEX ix_chat_turns_turn_id ON chat_turns (turn_id);
+CREATE INDEX ix_chat_turns_status ON chat_turns (status);
+
+CREATE TABLE tool_calls (
+	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
+	chat_turn_id INTEGER NOT NULL COMMENT '所属对话轮次ID', 
+	seq INTEGER NOT NULL COMMENT '本轮内的调用序号（从 0 开始）', 
+	tool_name VARCHAR(64) NOT NULL COMMENT '工具名称', 
+	args JSON COMMENT '调用参数', 
+	ok BOOL NOT NULL COMMENT '工具是否返回成功', 
+	latency_ms INTEGER COMMENT '工具调用耗时（毫秒，非流式为空）', 
+	error_message VARCHAR(500) COMMENT '工具失败信息', 
+	create_time DATETIME NOT NULL COMMENT '创建时间', 
+	update_time DATETIME NOT NULL COMMENT '更新时间', 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(chat_turn_id) REFERENCES chat_turns (id) ON DELETE CASCADE
+)COMMENT='工具调用追踪';
+CREATE INDEX ix_tool_calls_chat_turn_id ON tool_calls (chat_turn_id);
+
 -- ----------------------------
 -- 演示数据（可选）：管理员与两名学生、两门课程、几条课表
 -- 演示账号：admin/admin（管理员）、aaa/123、bbb/123（学生），正式使用请自行修改

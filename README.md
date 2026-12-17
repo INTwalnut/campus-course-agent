@@ -72,7 +72,7 @@ cd backend
 alembic upgrade head
 ```
 
-当前迁移包含：`study_plans(user_id, turn_id)` 唯一约束（并发下同一轮对话最多落一条计划），以及 `vector_cleanup_tasks` 向量待清理任务表（删除文档时向量库不可用则登记重试）。
+当前迁移包含：`study_plans(user_id, turn_id)` 唯一约束（并发下同一轮对话最多落一条计划）、`vector_cleanup_tasks` 向量待清理任务表（删除文档时向量库不可用则登记重试），以及 `chat_turns` / `tool_calls` 对话轮次与工具调用追踪表。
 迁移脚本带存在性判断，对已由启动时 `create_all` 或 `sql/backend.sql` 建好新结构的库可安全重复执行。
 
 ## 功能与接口
@@ -85,7 +85,7 @@ alembic upgrade head
 | 课表 | `GET/POST /api/schedules`、`PUT/DELETE /api/schedules/{id}` | 学生看自己的，管理员排课 |
 | 学习计划 | `GET/POST /api/study-plans`、`DELETE /api/study-plans/{id}` | 手工保存 |
 | 文档管理 | `GET/POST /api/documents`、`GET /api/documents/{id}/preview`、`POST /api/documents/{id}/reingest`、`DELETE /api/documents/{id}` | **仅管理员**；TXT/MD/PDF/DOCX，≤100MB |
-| 对话 | `POST /api/chat/ask`（一次性）、`POST /api/chat/stream`（SSE） | 请求体 `{question, history}` |
+| 对话 | `POST /api/chat/ask`（一次性）、`POST /api/chat/stream`（SSE） | 请求体 `{question, history, conversation_id?}` |
 | MCP | `GET /api/mcp/my-schedules` | 不经过模型的调试入口 |
 
 ### SSE 事件格式
@@ -121,10 +121,12 @@ backend/
   app/models/       SQLAlchemy 模型
   data/kb/          上传的课程资料原文件
   data/chroma/      Chroma 持久化目录
+  eval/             离线评测：cases.jsonl（46 条用例）、run_eval.py、rag_stub.py
   mcp_server.py     FastMCP 工具服务
 frontend/src/
   api/              接口封装（chat.js 负责 SSE 解析）
   views/            Chat.vue（课程助手）、Documents.vue（文档管理）等
+docs/eval-report.md 最近一次离线评测报告
 sql/backend.sql     完整表结构 + 演示数据
 ```
 
@@ -141,6 +143,24 @@ pytest --cov=app.services --cov-report=term-missing
 覆盖鉴权与越权、数据隔离、上传整批回滚与向量补偿、删除失败的待清理任务、并发唯一约束兜底、SSE 事件协议、同轮幂等与递归上限等场景。
 GitHub Actions 在每次 push 时自动执行同一套测试，并要求核心 service 覆盖率不低于 70%。
 
+## 可观测与离线评测
+
+每轮对话（含失败）都会在 `chat_turns` 写一条记录：`conversation_id`、`question`、`answer`、`tools_called`、`latency_ms`、`prompt_tokens`、`completion_tokens`、`status`、`error_message`；每次工具调用在 `tool_calls` 写一条：`tool_name`、`args`、`ok`、`latency_ms`、`error_message`。前端每次页面会话复用同一个 `conversation_id`；追踪落库失败只记日志，不影响对话返回。
+
+评测脚本会创建两个评测账号并按运行当天重建课表，自动拉起本地 MCP 服务，逐条执行 `backend/eval/cases.jsonl` 中的 46 条用例，把 Markdown 报告写到 `docs/eval-report.md`：
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+python eval/run_eval.py                 # 全量评测，自动启动 MCP
+python eval/run_eval.py --only S03,R01  # 只跑指定用例
+python eval/run_eval.py --category tool_error --rag-mode stub
+```
+
+用例覆盖单工具查询、相对日期换算、资料检索与引用、多步任务、多轮上下文、无关问题拒答、未明确说保存、明确要求保存、工具报错注入与跨用户试探；报告统计工具选择准确率、参数准确率、任务完成率、引用来源准确率、错误注入降级正确率，以及来自 `chat_turns` 的延迟与 token 统计。
+
+> 未配置 `EMBEDDING_API_KEY` 或 Chroma 未启动时，脚本用 `backend/eval/rag_stub.py` 的固定资料片段替代 `search_course_docs` 的检索结果，只评测工具选择、引用与降级行为，不评测向量召回质量（属于后续的混合检索与重排）。
+
 ## 常见问题
 
 - **上传报「Chroma 向量库不可用」**：Chroma 没启动，先在 backend 目录执行 `chroma run --path data/chroma --port 8002`。
@@ -148,3 +168,4 @@ GitHub Actions 在每次 push 时自动执行同一套测试，并要求核心 s
 - **对话只跑到「正在加载课程工具」就报错**：MCP 服务没启动，或 8001 被占用。
 - **检索有结果但回答不准**：分块为 500 字符、重叠 50，长文档建议先按小节整理；换过向量模型后要对文档点一次「重新入库」。
 - **改了 MCP 工具或提示词**：改 MCP 工具需重启 MCP 与 FastAPI（FastAPI 启动时加载工具定义）；只改提示词重启 FastAPI 即可。
+- **评测脚本报 401 Authentication Fails**：`backend/.env` 的 `LLM_API_KEY` 无效或已过期，换一个有效密钥后重跑 `python eval/run_eval.py`。

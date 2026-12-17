@@ -83,8 +83,17 @@ const question = ref('')
 const streaming = ref(false)
 const statusText = ref('')
 const scrollRef = ref(null)
+// 同一次页面会话复用同一个 conversation_id，后端用它把多轮对话串起来做追踪
+const conversationId = ref(createConversationId())
 
 let controller = null
+
+function createConversationId() {
+  if (globalThis.crypto?.randomUUID) {
+    return globalThis.crypto.randomUUID().replace(/-/g, '')
+  }
+  return `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 10)}`
+}
 
 function renderMarkdown(text) {
   // marked 会把 Markdown 转成 HTML，DOMPurify 负责去掉危险标签与属性
@@ -131,7 +140,7 @@ function handleSend() {
   controller = new AbortController()
   scrollToBottom()
 
-  streamChat({ question: text, history }, (event) => {
+  streamChat({ question: text, history, conversation_id: conversationId.value }, (event) => {
     switch (event.type) {
       case 'status':
         statusText.value = event.message || ''
@@ -192,6 +201,7 @@ function handleStop() {
 function clearChat() {
   if (streaming.value) return
   messages.value = [{ role: 'assistant', content: WELCOME, steps: [] }]
+  conversationId.value = createConversationId()
 }
 
 onBeforeUnmount(() => {

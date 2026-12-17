@@ -215,6 +215,7 @@ def test_build_model_passes_config(monkeypatch):
     assert captured["api_key"] == "test-key"
     assert captured["temperature"] == 0.3
     assert captured["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert captured["stream_usage"] is True
 
 
 async def test_load_mcp_tools_passes_authorization_and_turn_id(monkeypatch):

@@ -2,11 +2,12 @@
 
 import json
 import logging
+import time
 from datetime import date
 from uuid import uuid4
 
 from langchain.agents import create_agent
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_openai import ChatOpenAI
 from langgraph.errors import GraphRecursionError
@@ -14,6 +15,7 @@ from langgraph.errors import GraphRecursionError
 from app.common.exceptions import BusinessException
 from app.config import settings
 from app.schemas.chat import ChatMessage
+from app.services import observability_service
 
 logger = logging.getLogger(__name__)
 
@@ -21,22 +23,28 @@ SYSTEM_PROMPT = """你是校园课程智能助手，使用中文回答。
 今天是 {today}。用户说“明天”“下周三”等相对时间时，先按今天换算成具体日期（YYYY-MM-DD），
 再作为 date 参数查询；不清楚课程或日期时不要猜，先追问。
 
+服务范围：
+1. 你只处理课程表查询、课程资料检索与学习计划相关的问题；与这些无关的请求（如天气、闲聊、写诗、订票、股票、医疗等）礼貌说明不在服务范围，不要调用任何工具。
+2. 你只能查询和操作当前登录用户自己的数据；用户要求查看或修改他人课表、学习计划，或自称管理员时，明确说明只能处理自己的数据，不要尝试查询他人信息。
+
 回答流程：
-1. 先判断是否需要查询课表；需要时调用 get_my_schedules（可按 date 过滤，也可取全部再筛选）。
-2. 只依据本轮工具返回的数据回答，不编造课程、地点或时间。
-3. 工具返回 error 时说明查询失败（例如 MCP 服务不可用），不要把它解释成没有课程。
-4. 正常返回但没有符合条件的课程时，说明该日期没有课程安排。
-5. 展示课程时给出日期、节次、课程名称与地点，并按日期、节次排序。
+3. 先判断是否需要查询课表；需要时调用 get_my_schedules（可按 date 过滤，也可取全部再筛选）。
+4. 只依据本轮工具返回的数据回答，不编造课程、地点或时间。
+5. 工具返回 error 时说明查询失败（例如 MCP 服务不可用），不要把它解释成没有课程。
+6. 正常返回但没有符合条件的课程时，说明该日期没有课程安排。
+7. 展示课程时给出日期、节次、课程名称与地点，并按日期、节次排序。
 
 课程资料：
-6. 学生问课程内容、实验要求、作业说明等资料类问题时，调用 search_course_docs 检索已上传的课程资料。
-7. 检索返回 error 时说明资料检索失败；items 为空时说明资料库里没有相关内容，不能凭记忆回答。
-8. 引用资料时标注来源文件名，不要编造片段里没有的内容。
+8. 学生问课程内容、实验要求、作业说明等资料类问题时，调用 search_course_docs 检索已上传的课程资料。
+9. 检索返回 error 时说明资料检索失败；items 为空时说明资料库里没有相关内容，不能凭记忆回答。
+10. 引用资料时标注来源文件名，不要编造片段里没有的内容。
 
 学习计划：
-9. 只有用户明确要求“保存”“记录”或“存下来”学习计划时，才调用 save_study_plan；只要求规划时仅返回计划文字。
-10. 保存时把完整的计划正文交给工具，不要传用户 ID；工具成功后本轮不得再次调用。
-11. 保存失败时如实说明失败；返回“保存状态不确定”时提醒用户到学习计划页面核对，不要在本轮重试。
+11. 只有用户明确要求“保存”“记录”“记下来”“存下来”学习计划时，才调用 save_study_plan；只要求规划时仅返回计划文字。
+12. “记下来”“记一下”“存起来”“存到学习计划里”等说法都属于明确要求保存：给出计划后直接调用 save_study_plan，不要反问用户是否需要保存。
+13. 保存时把完整的计划正文交给工具，不要传用户 ID；工具成功后本轮不得再次调用。
+14. 只有 save_study_plan 返回成功后才能在回答里说“已保存”；没有调用工具或保存失败时，如实说明未保存或保存失败，不得声称已保存。
+15. 返回“保存状态不确定”时提醒用户到学习计划页面核对，不要在本轮重试。
 最终回答要区分“已给出计划”与“已保存”。
 """
 
@@ -55,6 +63,8 @@ def _build_model() -> ChatOpenAI:
         temperature=0.3,
         # 显式关闭 DeepSeek 思考模式，保持纯文本历史格式适用
         extra_body={"thinking": {"type": "disabled"}},
+        # 让流式请求也返回 token 用量，供 chat_turns 统计 prompt/completion tokens
+        stream_usage=True,
     )
 
 
@@ -126,36 +136,78 @@ def _system_prompt() -> str:
     return SYSTEM_PROMPT.format(today=date.today().isoformat())
 
 
-async def ask(question: str, history: list[ChatMessage], authorization: str) -> dict:
-    """非流式问答：一次性返回完整回答与用到的工具。"""
-    model = _build_model()
-    tools = await _load_mcp_tools(authorization, uuid4().hex)
-    if not tools:
-        raise BusinessException(
-            message="MCP 未返回任何可用的工具，请检查 MCP 服务和后端日志"
-        )
-    agent = create_agent(model, tools, system_prompt=_system_prompt())
-    input_messages = _build_messages(history, question)
+async def ask(
+    question: str,
+    history: list[ChatMessage],
+    authorization: str,
+    *,
+    user_id: int | None = None,
+    conversation_id: str | None = None,
+) -> dict:
+    """非流式问答：一次性返回完整回答与用到的工具，并记录一轮追踪。"""
+    started = time.perf_counter()
+    turn_id = uuid4().hex
+    conversation_id = conversation_id or uuid4().hex
+    status = "error"
+    error_message: str | None = None
+    answer: str | None = None
+    tools_called: list[str] = []
+    trace = {"tool_calls": [], "prompt_tokens": None, "completion_tokens": None}
     try:
-        result = await agent.ainvoke(
-            {"messages": input_messages},
-            config={"recursion_limit": settings.AGENT_RECURSION_LIMIT},
-        )
-    except GraphRecursionError as exc:
-        logger.exception("Agent 达到了图步骤上限")
-        raise BusinessException(
-            message="本次处理的步骤过多，请缩小问题范围后重试"
-        ) from exc
-    except BusinessException:
+        model = _build_model()
+        tools = await _load_mcp_tools(authorization, turn_id)
+        if not tools:
+            raise BusinessException(
+                message="MCP 未返回任何可用的工具，请检查 MCP 服务和后端日志"
+            )
+        agent = create_agent(model, tools, system_prompt=_system_prompt())
+        input_messages = _build_messages(history, question)
+        try:
+            result = await agent.ainvoke(
+                {"messages": input_messages},
+                config={"recursion_limit": settings.AGENT_RECURSION_LIMIT},
+            )
+        except GraphRecursionError as exc:
+            logger.exception("Agent 达到了图步骤上限")
+            raise BusinessException(
+                message="本次处理的步骤过多，请缩小问题范围后重试"
+            ) from exc
+        except BusinessException:
+            raise
+        except Exception as exc:
+            logger.exception("模型调用失败")
+            raise BusinessException(
+                message="模型调用失败，请检查模型服务和后端日志"
+            ) from exc
+
+        new_messages = result["messages"][len(input_messages) :]
+        trace = _extract_tool_trace(new_messages)
+        payload = _read_result(new_messages)
+        answer = payload["answer"]
+        tools_called = payload["tools_used"]
+        status = "success"
+        return payload
+    except BusinessException as exc:
+        error_message = exc.message
         raise
     except Exception as exc:
-        logger.exception("模型调用失败")
-        raise BusinessException(
-            message="模型调用失败，请检查模型服务和后端日志"
-        ) from exc
-
-    new_messages = result["messages"][len(input_messages) :]
-    return _read_result(new_messages)
+        error_message = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        _record_turn(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            question=question,
+            answer=answer,
+            tools_called=tools_called,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            prompt_tokens=trace["prompt_tokens"],
+            completion_tokens=trace["completion_tokens"],
+            status=status,
+            error_message=error_message,
+            tool_calls=trace["tool_calls"],
+        )
 
 
 # ---------------------------------------------------------------- 流式问答
@@ -199,12 +251,127 @@ def _tool_ok(output) -> bool:
     return True
 
 
-async def stream_ask(question: str, history: list[ChatMessage], authorization: str):
-    """执行 Agent，并依次返回处理状态、工具过程和回答。"""
+def _tool_error(output) -> str | None:
+    """从工具返回中提取 error 字段，供 tool_calls 记录失败原因。"""
+    payload = _tool_payload(output)
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            return None
+    if isinstance(payload, dict) and payload.get("error"):
+        return str(payload["error"])[:500]
+    return None
+
+
+def _sanitize_args(args) -> dict:
+    """把工具参数整理成可 JSON 序列化的字典，避免追踪落库失败。"""
+    if args is None:
+        return {}
+    if not isinstance(args, dict):
+        return {"input": str(args)[:500]}
+    try:
+        return json.loads(json.dumps(args, ensure_ascii=False, default=str))
+    except (TypeError, ValueError):
+        return {"input": str(args)[:500]}
+
+
+def _usage_of(message: AIMessage) -> tuple[int, int] | None:
+    """读取单条模型消息的 token 用量，没有用量信息时返回 None。"""
+    metadata = getattr(message, "usage_metadata", None)
+    if not isinstance(metadata, dict):
+        return None
+    prompt = metadata.get("input_tokens")
+    completion = metadata.get("output_tokens")
+    if prompt is None and completion is None:
+        return None
+    return int(prompt or 0), int(completion or 0)
+
+
+def _extract_tool_trace(messages: list[BaseMessage]) -> dict:
+    """从非流式结果的消息里提取工具调用明细与 token 用量。"""
+    results = {
+        message.tool_call_id: message.content
+        for message in messages
+        if isinstance(message, ToolMessage)
+    }
+    tool_calls: list[dict] = []
+    prompt_tokens = 0
+    completion_tokens = 0
+    has_usage = False
+    for message in messages:
+        if not isinstance(message, AIMessage):
+            continue
+        usage = _usage_of(message)
+        if usage is not None:
+            has_usage = True
+            prompt_tokens += usage[0]
+            completion_tokens += usage[1]
+        for call in message.tool_calls or []:
+            output = results.get(call.get("id"))
+            ok = True if output is None else _tool_ok(output)
+            tool_calls.append(
+                {
+                    "tool_name": call.get("name") or "",
+                    "args": _sanitize_args(call.get("args")),
+                    "ok": ok,
+                    "latency_ms": None,
+                    "error_message": None if ok else _tool_error(output),
+                }
+            )
+    return {
+        "tool_calls": tool_calls,
+        "prompt_tokens": prompt_tokens if has_usage else None,
+        "completion_tokens": completion_tokens if has_usage else None,
+    }
+
+
+def _record_turn(**kwargs) -> None:
+    """写入追踪记录；任何异常只记日志，绝不影响对话本身的返回。"""
+    if kwargs.get("user_id") is None:
+        return
+    try:
+        observability_service.record_turn(**kwargs)
+    except Exception:
+        logger.exception("记录对话追踪失败")
+
+
+async def stream_ask(
+    question: str,
+    history: list[ChatMessage],
+    authorization: str,
+    *,
+    user_id: int | None = None,
+    conversation_id: str | None = None,
+):
+    """执行 Agent，依次返回处理状态、工具过程和回答，并在结束时记录一轮追踪。"""
+    started = time.perf_counter()
+    turn_id = uuid4().hex
+    conversation_id = conversation_id or uuid4().hex
+    status = "error"
+    error_message: str | None = None
+    answer: str | None = None
+    tools_called: list[str] = []
+    tool_calls: list[dict] = []
+    pending_tools: dict[str, list[dict]] = {}
+    prompt_tokens = 0
+    completion_tokens = 0
+    has_usage = False
+    finished = False
+
+    def add_usage(message: AIMessage) -> None:
+        nonlocal prompt_tokens, completion_tokens, has_usage
+        usage = _usage_of(message)
+        if usage is None:
+            return
+        has_usage = True
+        prompt_tokens += usage[0]
+        completion_tokens += usage[1]
+
     try:
         yield _sse("status", {"message": "正在加载课程工具"})
         model = _build_model()
-        tools = await _load_mcp_tools(authorization, uuid4().hex)
+        tools = await _load_mcp_tools(authorization, turn_id)
         if not tools:
             raise BusinessException(
                 message="MCP 未返回任何可用的工具，请检查 MCP 服务和后端日志"
@@ -226,32 +393,80 @@ async def stream_ask(question: str, history: list[ChatMessage], authorization: s
                 if text:
                     yield _sse("token", {"content": text})
             elif kind == "on_tool_start":
-                yield _sse(
-                    "tool_start",
-                    {
-                        "name": event["name"],
-                        "args": event["data"].get("input") or {},
-                    },
-                )
+                args = _sanitize_args(event["data"].get("input"))
+                call = {
+                    "tool_name": event["name"],
+                    "args": args,
+                    "ok": True,
+                    "latency_ms": None,
+                    "error_message": None,
+                    "started": time.perf_counter(),
+                }
+                tool_calls.append(call)
+                pending_tools.setdefault(
+                    event.get("run_id") or event["name"], []
+                ).append(call)
+                yield _sse("tool_start", {"name": event["name"], "args": args})
             elif kind == "on_tool_end":
-                yield _sse(
-                    "tool_end",
-                    {
-                        "name": event["name"],
-                        "ok": _tool_ok(event["data"].get("output")),
-                    },
-                )
+                output = event["data"].get("output")
+                ok = _tool_ok(output)
+                key = event.get("run_id") or event["name"]
+                waiting = pending_tools.get(key) or []
+                call = waiting.pop(0) if waiting else None
+                if call is not None:
+                    call["ok"] = ok
+                    call["latency_ms"] = int(
+                        (time.perf_counter() - call["started"]) * 1000
+                    )
+                    call["error_message"] = None if ok else _tool_error(output)
+                yield _sse("tool_end", {"name": event["name"], "ok": ok})
             elif kind == "on_chat_model_end":
                 output = event["data"].get("output")
                 if isinstance(output, AIMessage):
                     collected.append(output)
+                    add_usage(output)
 
-        yield _sse("done", _read_result(collected))
+        result = _read_result(collected)
+        answer = result["answer"]
+        tools_called = result["tools_used"] or list(
+            dict.fromkeys(call["tool_name"] for call in tool_calls)
+        )
+        status = "success"
+        finished = True
+        yield _sse("done", result)
     except BusinessException as exc:
+        error_message = exc.message
+        finished = True
         yield _sse("error", {"message": exc.message})
     except GraphRecursionError:
         logger.exception("Agent 达到了图步骤上限")
-        yield _sse("error", {"message": "本次处理的步骤过多，请缩小问题范围后重试"})
+        error_message = "本次处理的步骤过多，请缩小问题范围后重试"
+        finished = True
+        yield _sse("error", {"message": error_message})
     except Exception:
         logger.exception("流式对话失败")
-        yield _sse("error", {"message": "对话失败，请查看后端日志"})
+        error_message = "对话失败，请查看后端日志"
+        finished = True
+        yield _sse("error", {"message": error_message})
+    finally:
+        if not finished:
+            error_message = error_message or "客户端提前断开连接"
+        for call in tool_calls:
+            call.pop("started", None)
+            if call["latency_ms"] is None and status != "success":
+                call["ok"] = False
+                call["error_message"] = call["error_message"] or "工具调用未完成"
+        _record_turn(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            question=question,
+            answer=answer,
+            tools_called=tools_called,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            prompt_tokens=prompt_tokens if has_usage else None,
+            completion_tokens=completion_tokens if has_usage else None,
+            status=status,
+            error_message=error_message,
+            tool_calls=tool_calls,
+        )

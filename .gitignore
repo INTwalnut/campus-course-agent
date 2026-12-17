@@ -20,6 +20,7 @@ frontend/dist/
 # 运行时产物：上传文件与向量库数据
 backend/uploads/
 backend/data/
+backend/eval/mcp_eval.log
 
 # 个人工作区与系统文件
 .workbuddy/
