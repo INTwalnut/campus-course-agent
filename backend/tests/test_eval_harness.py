@@ -2,6 +2,7 @@
 
 import json
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 from eval import rag_stub, run_eval
@@ -508,3 +509,105 @@ async def test_rag_stub_tool_returns_items_json():
     # 评测 stub 与 MCP 工具一致：片段用分隔符与“仅作资料”声明包裹
     assert payload["items"][0]["content"].startswith(safety_service.UNTRUSTED_BEGIN)
     assert payload["items"][0]["content"].endswith(safety_service.UNTRUSTED_END)
+
+
+def _retrieval_result():
+    return {
+        "generated_time": "2026-12-17 18:00:00",
+        "case_count": 42,
+        "corpus": {"docs": 11, "chunks": 16},
+        "embedding_model": "BAAI/bge-m3",
+        "rerank_model": "BAAI/bge-reranker-v2-m3",
+        "reranked_cases": 42,
+        "thresholds": {"rerank": 0.08, "vector": 0.35},
+        "baseline": {
+            "recall_at_3": 0.917,
+            "mrr_at_3": 0.843,
+            "refusal_rate": 0.0,
+            "avg_latency_ms": 0.3,
+            "answerable": 36,
+            "empty": 6,
+        },
+        "upgraded": {
+            "recall_at_3": 1.0,
+            "mrr_at_3": 1.0,
+            "refusal_rate": 1.0,
+            "avg_latency_ms": 750.0,
+            "answerable": 36,
+            "empty": 6,
+        },
+        "categories": {
+            "semantic": {
+                "count": 23,
+                "baseline": {"recall_at_3": 0.957, "mrr_at_3": 0.899},
+                "upgraded": {"recall_at_3": 1.0, "mrr_at_3": 1.0},
+            },
+            "out_of_scope": {
+                "count": 6,
+                "baseline": {"recall_at_3": 0.0, "mrr_at_3": 0.0},
+                "upgraded": {"recall_at_3": 0.0, "mrr_at_3": 0.0},
+            },
+        },
+    }
+
+
+def test_render_retrieval_section_includes_metrics():
+    text = "\n".join(run_eval.render_retrieval_section(_retrieval_result()))
+    assert "## RAG 检索质量对比（P1-4）" in text
+    assert "`retrieval_cases.jsonl` 共 42 条" in text
+    assert "| Recall@3 | 0.917 | 1.000 | +8.3 个百分点 |" in text
+    assert "| MRR@3 | 0.843 | 1.000 | +15.7 个百分点 |" in text
+    assert "| 无关问题拒答率 | 0.0% | 100.0% | +100.0 个百分点 |" in text
+    assert "（`course_filter`）" not in text  # 该结果里没有按课程过滤分类
+    assert "语义问法（`semantic`）" in text
+    assert "docs/retrieval-eval-report.md" in text
+
+
+def test_build_report_appends_retrieval_section():
+    report = run_eval.build_report(
+        [],
+        {
+            "total": 0,
+            "tool": {"passed": 0, "total": 0, "rate": None},
+            "args": {"passed": 0, "total": 0, "rate": None},
+            "task": {"passed": 0, "total": 0, "rate": None},
+            "citation": {"passed": 0, "total": 0, "rate": None},
+            "degrade": {"passed": 0, "total": 0, "rate": None},
+            "injection": {"passed": 0, "total": 0, "rate": None},
+        },
+        {
+            "turns": 0,
+            "tool_calls": 0,
+            "status_counts": {},
+            "tool_ok_rate": None,
+            "tool_counts": {},
+            "guarded_turns": 0,
+            "guard_flags": {},
+            "avg_latency_ms": None,
+            "p50_latency_ms": None,
+            "p95_latency_ms": None,
+            "avg_prompt_tokens": None,
+            "avg_completion_tokens": None,
+            "total_prompt_tokens": 0,
+            "total_completion_tokens": 0,
+        },
+        model="test-model",
+        rag_mode="stub",
+        cases_path=Path("cases.jsonl"),
+        mcp_autostart=False,
+        conversation_prefix="eval-test",
+        retrieval_result=_retrieval_result(),
+    )
+    assert "## RAG 检索质量对比（P1-4）" in report
+    assert "由独立 golden set 评测" in report
+    assert "留待 P1-4" not in report
+
+
+def test_load_retrieval_result_handles_missing_and_invalid(tmp_path):
+    assert run_eval.load_retrieval_result(tmp_path / "missing.json") is None
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not-json", encoding="utf-8")
+    assert run_eval.load_retrieval_result(broken) is None
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps({"case_count": 42}), encoding="utf-8")
+    assert run_eval.load_retrieval_result(good) == {"case_count": 42}

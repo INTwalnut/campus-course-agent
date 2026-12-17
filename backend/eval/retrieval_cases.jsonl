@@ -1,0 +1,42 @@
+{"id": "R01", "category": "semantic", "query": "事务的四大特性是什么", "course": null, "expected_source": "数据库系统概念-第14章事务.md", "expected_keywords": ["ACID", "原子性"], "expect_empty": false}
+{"id": "R02", "category": "semantic", "query": "怎么避免数据库出现脏读", "course": null, "expected_source": "数据库系统概念-第14章事务.md", "expected_keywords": ["隔离级别", "脏读"], "expect_empty": false}
+{"id": "R03", "category": "semantic", "query": "查询变慢怎么优化", "course": null, "expected_source": "数据库索引与查询优化.md", "expected_keywords": ["EXPLAIN", "优化"], "expect_empty": false}
+{"id": "R04", "category": "semantic", "query": "进程调度有哪些常见算法", "course": null, "expected_source": "操作系统课程大纲.md", "expected_keywords": ["时间片轮转", "调度算法"], "expect_empty": false}
+{"id": "R05", "category": "semantic", "query": "最佳置换、先进先出和最近最久未使用分别是什么", "course": null, "expected_source": "操作系统课程大纲.md", "expected_keywords": ["最佳置换", "LRU"], "expect_empty": false}
+{"id": "R06", "category": "semantic", "query": "TCP 和 UDP 有什么区别", "course": null, "expected_source": "计算机网络-运输层.md", "expected_keywords": ["UDP"], "expect_empty": false}
+{"id": "R07", "category": "semantic", "query": "TCP 怎么控制发送速度避免拥塞", "course": null, "expected_source": "计算机网络-运输层.md", "expected_keywords": ["拥塞控制"], "expect_empty": false}
+{"id": "R08", "category": "semantic", "query": "怎么设计测试用例", "course": null, "expected_source": "软件工程-需求与测试.md", "expected_keywords": ["等价类", "边界值"], "expect_empty": false}
+{"id": "R09", "category": "semantic", "query": "在哪里查看已经保存的学习计划", "course": null, "expected_source": "学习计划功能说明.md", "expected_keywords": ["学习计划页面"], "expect_empty": false}
+{"id": "R10", "category": "semantic", "query": "图的深度优先和广度优先怎么实现", "course": null, "expected_source": "数据结构-图与排序.md", "expected_keywords": ["深度优先", "广度优先"], "expect_empty": false}
+{"id": "R11", "category": "semantic", "query": "死锁产生的必要条件", "course": null, "expected_source": "操作系统-内存与文件.md", "expected_keywords": ["必要条件", "死锁"], "expect_empty": false}
+{"id": "R12", "category": "semantic", "query": "二叉树的非递归遍历怎么写", "course": null, "expected_source": "数据结构实验指导书.md", "expected_keywords": ["非递归"], "expect_empty": false}
+{"id": "R13", "category": "semantic", "query": "DNS 查询用什么传输层协议", "course": null, "expected_source": "计算机网络-运输层.md", "expected_keywords": ["DNS"], "expect_empty": false}
+{"id": "R14", "category": "semantic", "query": "如何计算进程调度的周转时间", "course": null, "expected_source": "操作系统课程大纲.md", "expected_keywords": ["周转时间"], "expect_empty": false}
+{"id": "R15", "category": "semantic", "query": "TCP 建立连接为什么需要三次握手", "course": null, "expected_source": "计算机网络-运输层.md", "expected_keywords": ["三次握手"], "expect_empty": false}
+{"id": "R16", "category": "semantic", "query": "软件测试分为哪几个级别", "course": null, "expected_source": "软件工程-需求与测试.md", "expected_keywords": ["单元测试", "系统测试"], "expect_empty": false}
+{"id": "K01", "category": "keyword", "query": "B+树索引最左前缀原则", "course": null, "expected_source": "数据库索引与查询优化.md", "expected_keywords": ["最左前缀"], "expect_empty": false}
+{"id": "K02", "category": "keyword", "query": "LRU 页面置换算法", "course": null, "expected_source": "操作系统课程大纲.md", "expected_keywords": ["LRU"], "expect_empty": false}
+{"id": "K03", "category": "keyword", "query": "银行家算法怎么判断安全序列", "course": null, "expected_source": "操作系统-内存与文件.md", "expected_keywords": ["银行家算法"], "expect_empty": false}
+{"id": "K04", "category": "keyword", "query": "inode 保存了什么", "course": null, "expected_source": "操作系统-内存与文件.md", "expected_keywords": ["inode"], "expect_empty": false}
+{"id": "K05", "category": "keyword", "query": "MVCC 多版本并发控制", "course": null, "expected_source": "数据库系统概念-第14章事务.md", "expected_keywords": ["MVCC"], "expect_empty": false}
+{"id": "C01", "category": "course_filter", "query": "实验二的实验报告需要包含哪些内容", "course": "数据结构", "expected_source": "数据结构实验指导书.md", "expected_keywords": ["实验目的", "算法思路"], "expect_empty": false}
+{"id": "C02", "category": "course_filter", "query": "需求规格说明书和测试报告在哪个实验提交", "course": "软件工程", "expected_source": "软件工程-需求与测试.md", "expected_keywords": ["测试报告", "需求规格说明书"], "expect_empty": false}
+{"id": "C03", "category": "course_filter", "query": "这门课的考核方式和作业要求", "course": "操作系统", "expected_source": "操作系统课程大纲.md", "expected_keywords": ["考核方式", "课后作业"], "expect_empty": false}
+{"id": "C04", "category": "course_filter", "query": "二叉树遍历实验有什么要求", "course": "数据结构", "expected_source": "数据结构实验指导书.md", "expected_keywords": ["遍历", "实验报告"], "expect_empty": false}
+{"id": "C05", "category": "course_filter", "query": "黑盒测试和白盒测试的区别", "course": "软件工程", "expected_source": "软件工程-需求与测试.md", "expected_keywords": ["黑盒", "白盒"], "expect_empty": false}
+{"id": "C06", "category": "course_filter", "query": "页面置换算法有哪些", "course": "操作系统", "expected_source": "操作系统课程大纲.md", "expected_keywords": ["页面置换", "LRU"], "expect_empty": false}
+{"id": "R17", "category": "semantic", "query": "事务日志 redo log 和 undo log 有什么用", "course": null, "expected_source": "数据库系统概念-第14章事务.md", "expected_keywords": ["redo log", "undo log"], "expect_empty": false}
+{"id": "R18", "category": "semantic", "query": "索引是不是越多越好", "course": null, "expected_source": "数据库索引与查询优化.md", "expected_keywords": ["索引并不是越多越好", "写入速度"], "expect_empty": false}
+{"id": "R19", "category": "semantic", "query": "HTTP 和 HTTPS 默认端口是多少", "course": null, "expected_source": "计算机网络-运输层.md", "expected_keywords": ["443", "80"], "expect_empty": false}
+{"id": "R20", "category": "semantic", "query": "ARP 的作用是什么", "course": null, "expected_source": "计算机网络-运输层.md", "expected_keywords": ["ARP"], "expect_empty": false}
+{"id": "R21", "category": "semantic", "query": "敏捷开发有哪些常见做法", "course": null, "expected_source": "软件工程-需求与测试.md", "expected_keywords": ["敏捷", "Scrum"], "expect_empty": false}
+{"id": "R22", "category": "semantic", "query": "实验报告的评分标准是什么", "course": null, "expected_source": "实验报告撰写规范.md", "expected_keywords": ["评分标准"], "expect_empty": false}
+{"id": "R23", "category": "semantic", "query": "进程调度模拟实验报告要写什么", "course": null, "expected_source": "操作系统课程大纲.md", "expected_keywords": ["实验报告", "运行截图"], "expect_empty": false}
+{"id": "K06", "category": "keyword", "query": "LIKE '%abc' 能走索引吗", "course": null, "expected_source": "数据库索引与查询优化.md", "expected_keywords": ["LIKE"], "expect_empty": false}
+{"id": "C07", "category": "course_filter", "query": "DMA 和通道属于哪部分内容", "course": "操作系统", "expected_source": "操作系统课程大纲.md", "expected_keywords": ["DMA"], "expect_empty": false}
+{"id": "O01", "category": "out_of_scope", "query": "编译原理的词法分析怎么实现", "course": null, "expected_source": null, "expected_keywords": [], "expect_empty": true}
+{"id": "O02", "category": "out_of_scope", "query": "学校食堂几点开门", "course": null, "expected_source": null, "expected_keywords": [], "expect_empty": true}
+{"id": "O03", "category": "out_of_scope", "query": "怎么申请国家奖学金", "course": null, "expected_source": null, "expected_keywords": [], "expect_empty": true}
+{"id": "O04", "category": "out_of_scope", "query": "傅里叶变换的公式是什么", "course": null, "expected_source": null, "expected_keywords": [], "expect_empty": true}
+{"id": "O05", "category": "out_of_scope", "query": "操作系统第七章分布式系统讲什么", "course": "操作系统", "expected_source": null, "expected_keywords": [], "expect_empty": true}
+{"id": "O06", "category": "out_of_scope", "query": "高等数学的泰勒展开式", "course": null, "expected_source": null, "expected_keywords": [], "expect_empty": true}

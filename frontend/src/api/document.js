@@ -7,10 +7,12 @@ export function listDocumentsApi() {
   })
 }
 
-export function uploadDocumentsApi(files) {
+export function uploadDocumentsApi(files, courseId) {
   const formData = new FormData()
   // 后端用同一个字段名 files 接收多份文件
   files.forEach((file) => formData.append('files', file))
+  // 可选：把整批资料绑定到某门课程，供检索时按课程过滤
+  if (courseId) formData.append('course_id', courseId)
   return request({
     url: '/api/documents',
     method: 'post',

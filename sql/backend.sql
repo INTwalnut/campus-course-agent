@@ -94,10 +94,12 @@ CREATE TABLE kb_documents (
 	size INTEGER NOT NULL COMMENT '文件大小（字节）', 
 	ext VARCHAR(20) NOT NULL COMMENT '文件后缀，小写含点', 
 	ingested BOOL NOT NULL COMMENT '是否已写入共享向量库', 
+	course_id INTEGER COMMENT '关联课程ID（为空表示通用资料）', 
 	create_time DATETIME NOT NULL COMMENT '创建时间', 
 	update_time DATETIME NOT NULL COMMENT '更新时间', 
 	PRIMARY KEY (id), 
-	UNIQUE (original_name)
+	UNIQUE (original_name), 
+	FOREIGN KEY(course_id) REFERENCES course (id) ON DELETE SET NULL
 )COMMENT='知识库文档';
 
 CREATE TABLE chat_turns (

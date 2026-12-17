@@ -11,6 +11,8 @@ class KbDocumentResponse(BaseModel):
     size: int
     ext: str
     ingested: bool
+    course_id: int | None = None
+    course_name: str | None = None
     create_time: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)

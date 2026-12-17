@@ -15,6 +15,7 @@ from app.config import (
     KB_DIR,
     MAX_FILE_SIZE,
 )
+from app.models.course import Course
 from app.models.kb_document import KbDocument
 from app.models.vector_cleanup_task import VectorCleanupTask
 from app.schemas.document import DocumentPreviewResponse
@@ -96,15 +97,29 @@ def _record_cleanup_task(db: Session, row: KbDocument, error: Exception) -> None
     task.last_error = str(error)[:500]
 
 
-def upload_documents(db: Session, files: list[UploadFile]) -> list[KbDocument]:
+def _validate_course(db: Session, course_id: int | None) -> int | None:
+    """校验上传时选择的课程存在；不绑定课程时返回 None（通用资料）。"""
+    if course_id is None:
+        return None
+    course = db.query(Course).filter(Course.id == course_id).first()
+    if not course:
+        raise BusinessException(message="所选课程不存在，请刷新后重试")
+    return course.id
+
+
+def upload_documents(
+    db: Session, files: list[UploadFile], course_id: int | None = None
+) -> list[KbDocument]:
     """保存上传的文件并立即入库。
 
     整批要么全部成功，要么全部回滚：任一文件校验或入库失败时，
     已写入的向量逐个 delete_by_doc_id 补偿，已落盘的文件与数据库记录一并清理，
     避免出现「列表里有、检索不到」或「列表里没有、向量还在」。
+    course_id 用于把整批资料绑定到某门课程（写入向量元数据），为空表示通用资料。
     """
     if not files:
         raise BusinessException(message="请选择要上传的文件")
+    course_id = _validate_course(db, course_id)
 
     saved_paths: list[Path] = []
     ingested_doc_ids: list[int] = []
@@ -157,6 +172,7 @@ def upload_documents(db: Session, files: list[UploadFile]) -> list[KbDocument]:
                 size=written,
                 ext=ext,
                 ingested=False,
+                course_id=course_id,
             )
             db.add(row)
             rows.append(row)
@@ -167,7 +183,10 @@ def upload_documents(db: Session, files: list[UploadFile]) -> list[KbDocument]:
         for row in rows:
             try:
                 rag_service.ingest_kb_file(
-                    document_path(row.rel_path), row.original_name, row.id
+                    document_path(row.rel_path),
+                    row.original_name,
+                    row.id,
+                    course_id=row.course_id,
                 )
             except BusinessException as exc:
                 raise BusinessException(
@@ -203,7 +222,10 @@ def reingest_document(db: Session, doc_id: int) -> KbDocument:
     row = get_document(db, doc_id)
     try:
         rag_service.ingest_kb_file(
-            document_path(row.rel_path), row.original_name, row.id
+            document_path(row.rel_path),
+            row.original_name,
+            row.id,
+            course_id=row.course_id,
         )
     except BusinessException as exc:
         raise BusinessException(

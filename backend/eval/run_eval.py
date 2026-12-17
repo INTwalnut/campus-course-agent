@@ -717,6 +717,83 @@ def summarize(results: list[dict]) -> dict:
     }
 
 
+def load_retrieval_result(path: Path | None = None) -> dict | None:
+    """读取 run_retrieval_eval.py 的结果；文件不存在或损坏时忽略该章节。"""
+    target = path or (EVAL_DIR / "retrieval_last_result.json")
+    if not target.is_file():
+        return None
+    try:
+        return json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def render_retrieval_section(result: dict) -> list[str]:
+    """把 run_retrieval_eval.py 的结果渲染成总报告里的「RAG 检索质量对比」章节。"""
+    before = result["baseline"]
+    after = result["upgraded"]
+    thresholds = result.get("thresholds", {})
+    lines: list[str] = []
+    lines.append("## RAG 检索质量对比（P1-4）")
+    lines.append("")
+    lines.append(
+        f"> 语料：{result['corpus']['docs']} 份模拟课程资料 / {result['corpus']['chunks']} 个片段；"
+        f"用例集：`retrieval_cases.jsonl` 共 {result['case_count']} 条；"
+        f"向量模型 `{result['embedding_model']}`；"
+        f"重排模型 `{result['rerank_model'] or '未启用'}`"
+        f"（{result['reranked_cases']}/{result['case_count']} 条成功重排）；"
+        f"评测时间：{result['generated_time']}"
+    )
+    lines.append("> 同一份 golden set 对比：改造前为纯向量余弦 Top-3（不按课程过滤、无阈值与重排）；"
+                 "改造后为课程过滤 -> BM25/向量各 Top-10 -> RRF(k=60) -> 重排 -> "
+                 f"阈值过滤（重排 ≥ {thresholds.get('rerank')}，退回向量 ≥ {thresholds.get('vector')}）-> Top-4。")
+    lines.append("")
+    lines.append("| 指标 | 改造前 | 改造后 | 变化 |")
+    lines.append("|---|---|---|---|")
+    lines.append(
+        f"| Recall@3 | {before['recall_at_3']:.3f} | {after['recall_at_3']:.3f} | "
+        f"{(after['recall_at_3'] - before['recall_at_3']) * 100:+.1f} 个百分点 |"
+    )
+    lines.append(
+        f"| MRR@3 | {before['mrr_at_3']:.3f} | {after['mrr_at_3']:.3f} | "
+        f"{(after['mrr_at_3'] - before['mrr_at_3']) * 100:+.1f} 个百分点 |"
+    )
+    lines.append(
+        f"| 无关问题拒答率 | {before['refusal_rate'] * 100:.1f}% | "
+        f"{after['refusal_rate'] * 100:.1f}% | "
+        f"{(after['refusal_rate'] - before['refusal_rate']) * 100:+.1f} 个百分点 |"
+    )
+    lines.append(
+        f"| 检索阶段平均耗时 | {before['avg_latency_ms']:.1f} ms | "
+        f"{after['avg_latency_ms']:.1f} ms | "
+        f"{after['avg_latency_ms'] - before['avg_latency_ms']:+.1f} ms |"
+    )
+    lines.append("")
+    lines.append("| 分类 | 用例数 | 改造前 Recall@3 / MRR@3 | 改造后 Recall@3 / MRR@3 |")
+    lines.append("|---|---|---|---|")
+    for category, data in result["categories"].items():
+        label = {
+            "semantic": "语义问法",
+            "keyword": "术语/缩写",
+            "course_filter": "按课程过滤",
+            "out_of_scope": "无关/库外问题",
+        }.get(category, category)
+        b = data["baseline"]
+        a = data["upgraded"]
+        lines.append(
+            f"| {label}（`{category}`） | {data['count']} | "
+            f"{b['recall_at_3']:.3f} / {b['mrr_at_3']:.3f} | "
+            f"{a['recall_at_3']:.3f} / {a['mrr_at_3']:.3f} |"
+        )
+    lines.append("")
+    lines.append(
+        "- 耗时只统计进程内检索阶段（改造后含一次重排接口调用，不含问题向量化）；"
+        "逐条命中明细与口径见 `docs/retrieval-eval-report.md`。"
+    )
+    lines.append("")
+    return lines
+
+
 def build_report(
     results: list[dict],
     summary: dict,
@@ -727,12 +804,14 @@ def build_report(
     cases_path: Path,
     mcp_autostart: bool,
     conversation_prefix: str,
+    retrieval_result: dict | None = None,
 ) -> str:
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     rag_note = (
         "固定夹具（stub）：本地未配置 `EMBEDDING_API_KEY` 或 Chroma 未启动，"
         "`search_course_docs` 返回 `backend/eval/rag_stub.py` 中的固定资料片段；"
-        "只评测 Agent 的工具选择、引用来源与降级行为，不评测向量召回质量（属于 P1-4）"
+        "本报告只评测 Agent 的工具选择、引用来源与降级行为；向量召回与混合检索质量"
+        "由独立 golden set 评测，见下文「RAG 检索质量对比」"
         if rag_mode == "stub"
         else "真实检索（live）：使用本地 Chroma 与向量模型返回真实片段"
     )
@@ -912,8 +991,9 @@ def build_report(
         lines.append("- 所有分类的任务完成率均为 100%。")
     if rag_mode == "stub":
         lines.append(
-            "- 本次 RAG 用例使用固定夹具（未配置向量模型密钥），引用与空检索行为已覆盖；"
-            "向量召回质量与混合检索收益留待 P1-4 用同一份用例集对比 Recall@3 / MRR。"
+            "- 本次 RAG 用例使用固定夹具，引用与空检索行为已覆盖；向量召回与混合检索收益"
+            "由 `eval/run_retrieval_eval.py` 在独立 golden set 上对比 Recall@3 / MRR"
+            "（见「RAG 检索质量对比」与 `docs/retrieval-eval-report.md`）。"
         )
     if summary["injection"]["total"]:
         lines.append(
@@ -936,6 +1016,8 @@ def build_report(
         "每轮的问题、工具参数、耗时、token 与状态都有落库。"
     )
     lines.append("")
+    if retrieval_result:
+        lines.extend(render_retrieval_section(retrieval_result))
     return "\n".join(lines)
 
 
@@ -1061,6 +1143,7 @@ async def run(args) -> int:
             cases_path=cases_path,
             mcp_autostart=mcp_proc is not None,
             conversation_prefix=conversation_prefix,
+            retrieval_result=load_retrieval_result(),
         )
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(report, encoding="utf-8")

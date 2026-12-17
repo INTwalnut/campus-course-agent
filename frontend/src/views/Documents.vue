@@ -19,6 +19,19 @@
       </el-upload>
 
       <div class="upload-actions">
+        <el-select
+          v-model="courseId"
+          clearable
+          placeholder="关联课程（可选，不选为通用资料）"
+          class="course-select"
+        >
+          <el-option
+            v-for="course in courses"
+            :key="course.id"
+            :label="course.name"
+            :value="course.id"
+          />
+        </el-select>
         <el-button :disabled="uploading" @click="fileList = []">清空</el-button>
         <el-button type="primary" :loading="uploading" @click="handleUpload">上传资料</el-button>
       </div>
@@ -35,6 +48,12 @@
           <template #default="{ row }">{{ formatSize(row.size) }}</template>
         </el-table-column>
         <el-table-column prop="ext" label="类型" width="90" />
+        <el-table-column label="关联课程" width="140" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span v-if="row.course_name">{{ row.course_name }}</span>
+            <el-tag v-else type="info" size="small">通用资料</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="入库状态" width="110">
           <template #default="{ row }">
             <el-tag :type="row.ingested ? 'success' : 'warning'" size="small">
@@ -90,9 +109,12 @@ import {
   reingestDocumentApi,
   uploadDocumentsApi
 } from '@/api/document'
+import { listCoursesApi } from '@/api/course'
 
 const tableData = ref([])
 const fileList = ref([])
+const courses = ref([])
+const courseId = ref(null)
 const loading = ref(false)
 const uploading = ref(false)
 const busy = ref(false)
@@ -130,6 +152,15 @@ function clampPage() {
   if (page.value > maxPage) page.value = maxPage
 }
 
+async function loadCourses() {
+  try {
+    const res = await listCoursesApi()
+    courses.value = res.data || []
+  } catch {
+    // 课程列表加载失败不影响文档列表，仅无法绑定课程
+  }
+}
+
 async function load() {
   loading.value = true
   try {
@@ -149,7 +180,7 @@ async function handleUpload() {
   }
   uploading.value = true
   try {
-    const res = await uploadDocumentsApi(files)
+    const res = await uploadDocumentsApi(files, courseId.value)
     ElMessage.success(res.message || '上传成功')
     fileList.value = []
     await load()
@@ -210,7 +241,10 @@ async function handleDelete(row) {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadCourses()
+})
 </script>
 
 <style scoped>
@@ -239,7 +273,11 @@ onMounted(load)
   margin-top: 12px;
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 8px;
+}
+.course-select {
+  width: 240px;
 }
 .pagination {
   margin-top: 12px;

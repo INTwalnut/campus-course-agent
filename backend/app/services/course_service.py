@@ -22,6 +22,29 @@ def list_courses(db: Session, keywords: str | None = None) -> list[CourseRespons
     return [CourseResponse.model_validate(row) for row in rows]
 
 
+def match_courses(db: Session, keyword: str | None) -> list[Course]:
+    """按课程名称/编码关键字匹配课程，供资料检索按课程过滤使用。
+
+    优先精确匹配课程名，其次按名称包含、编码精确/包含匹配；没有命中返回空列表。
+    """
+    text = (keyword or "").strip()
+    if not text:
+        return []
+    exact = db.query(Course).filter(Course.name == text).all()
+    if exact:
+        return exact
+    by_name = db.query(Course).filter(Course.name.contains(text, autoescape=True)).all()
+    if by_name:
+        return by_name
+    return (
+        db.query(Course)
+        .filter(
+            (Course.code == text) | Course.code.contains(text, autoescape=True)
+        )
+        .all()
+    )
+
+
 def create_course(db: Session, data: CourseCreateRequest) -> CourseResponse:
     """新增课程"""
     if not data.code.strip():

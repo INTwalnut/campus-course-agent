@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Form, UploadFile
 from sqlalchemy.orm import Session
 
 from app.common.response import Response
@@ -28,10 +28,11 @@ def list_documents(
 def upload_documents(
     _admin: Annotated[User, Depends(get_current_admin)],
     files: list[UploadFile] = File(..., description="一次可上传多份资料"),
+    course_id: int | None = Form(default=None, description="可选，关联课程 ID"),
     db: Session = Depends(get_db),
 ):
-    """批量上传课程资料，全部入库成功才返回。"""
-    rows = document_service.upload_documents(db, files)
+    """批量上传课程资料，整批入库成功才返回；可绑定到某门课程便于检索过滤。"""
+    rows = document_service.upload_documents(db, files, course_id=course_id)
     data = [KbDocumentResponse.model_validate(row) for row in rows]
     return Response.success(message=f"已上传 {len(data)} 份资料", data=data)
 

@@ -24,6 +24,13 @@ class Settings(BaseSettings):
     EMBEDDING_BASE_URL: str = "https://api.siliconflow.cn/v1"
     EMBEDDING_MODEL: str = "BAAI/bge-m3"
 
+    # 重排模型：未单独配置密钥时沿用 EMBEDDING_API_KEY（硅基流动同一密钥可用）
+    RERANK_ENABLED: bool = True
+    RERANK_API_KEY: str = ""
+    RERANK_BASE_URL: str = "https://api.siliconflow.cn/v1"
+    RERANK_MODEL: str = "BAAI/bge-reranker-v2-m3"
+    RERANK_TIMEOUT: float = 10.0
+
     # Chroma 以独立服务运行，FastAPI 通过 HTTP 客户端访问
     CHROMA_HOST: str = "127.0.0.1"
     CHROMA_PORT: int = 8002
@@ -69,8 +76,17 @@ KB_ALLOWED_EXTENSIONS = {".txt", ".md", ".pdf", ".docx"}
 KB_CHUNK_SIZE = 500
 KB_CHUNK_OVERLAP = 50
 
-# 一次检索返回的片段数
-KB_SEARCH_TOP_K = 3
+# 混合检索参数：
+# - 向量召回与 BM25 各取 Top-10，用 RRF（k=60）融合；
+# - 融合后的候选交给重排模型，按相关度分数过滤阈值内片段后取 Top-4；
+# - 重排不可用时退回向量余弦分数过滤，保证没有重排密钥也能拦截部分无关问题。
+# 阈值依据 eval/retrieval_cases.jsonl 实测校准：重排在无关问题上最高约 0.02，
+# 相关片段最低约 0.10，取 0.08 兼顾拦截与召回；退回向量时取 0.35 优先保召回。
+KB_RECALL_TOP_K = 10
+KB_RRF_K = 60
+KB_SEARCH_TOP_K = 4
+KB_RERANK_THRESHOLD = 0.08
+KB_VECTOR_THRESHOLD = 0.35
 
 # 单条学习计划内容的长度上限
 STUDY_PLAN_MAX_LENGTH = 2000

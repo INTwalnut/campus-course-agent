@@ -84,3 +84,21 @@ async def test_admin_delete_course(client, seeded):
         f"/api/courses/{seeded.course_ds.id}", headers=seeded.admin_headers
     )
     assert gone.json()["message"] == "课程不存在"
+
+
+def test_match_courses_by_exact_name_contains_and_code(db, seeded):
+    """检索按课程过滤时的课程名匹配：精确名优先，其次名称包含、再按编码。"""
+    from app.services import course_service
+
+    exact = course_service.match_courses(db, "数据结构")
+    assert [course.name for course in exact] == ["数据结构"]
+
+    fuzzy = course_service.match_courses(db, "数据")
+    assert {course.name for course in fuzzy} == {"数据库原理", "数据结构"}
+
+    by_code = course_service.match_courses(db, "CS101")
+    assert [course.name for course in by_code] == ["数据库原理"]
+
+    assert course_service.match_courses(db, "") == []
+    assert course_service.match_courses(db, None) == []
+    assert course_service.match_courses(db, "不存在的课程") == []

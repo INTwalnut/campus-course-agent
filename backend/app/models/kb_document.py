@@ -1,11 +1,15 @@
-from sqlalchemy import Boolean, Integer, String
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import Boolean, ForeignKey, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 
 
 class KbDocument(Base):
-    """知识库文档：保存原文件信息，并记录是否已写入共享向量库。"""
+    """知识库文档：保存原文件信息，并记录是否已写入共享向量库。
+
+    course_id 为空表示通用资料（如实验规范、学生手册），检索指定课程时也会保留；
+    绑定课程的文档在入库时会写入向量元数据，供检索时按课程缩小范围。
+    """
 
     __tablename__ = "kb_documents"
     __table_args__ = {"comment": "知识库文档"}
@@ -28,3 +32,18 @@ class KbDocument(Base):
     ingested: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, comment="是否已写入共享向量库"
     )
+    course_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "course.id", name="fk_kb_documents_course_id", ondelete="SET NULL"
+        ),
+        nullable=True,
+        comment="关联课程ID（为空表示通用资料）",
+    )
+
+    course = relationship("Course", lazy="joined")
+
+    @property
+    def course_name(self) -> str | None:
+        """所属课程名称，列表展示用；未绑定课程时为 None。"""
+        return self.course.name if self.course else None

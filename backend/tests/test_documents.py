@@ -11,12 +11,13 @@ from app.models.vector_cleanup_task import VectorCleanupTask
 from app.services import document_service
 
 
-async def _upload(client, headers, files):
-    """以 multipart 批量上传若干 (文件名, 字节内容)。"""
+async def _upload(client, headers, files, data=None):
+    """以 multipart 批量上传若干 (文件名, 字节内容)，可附带表单字段（如 course_id）。"""
     return await client.post(
         "/api/documents",
         headers=headers,
         files=[("files", (name, content, "text/markdown")) for name, content in files],
+        data=data or {},
     )
 
 
@@ -63,7 +64,7 @@ async def test_upload_batch_second_file_fails_rolls_back_db_and_disk(
     ingested = []
     compensated = []
 
-    def fake_ingest(path, source, doc_id):
+    def fake_ingest(path, source, doc_id, course_id=None):
         ingested.append((Path(path).name, source, doc_id))
         if source == "b.md":
             raise BusinessException("模拟向量服务故障")
@@ -97,7 +98,7 @@ async def test_upload_compensation_failure_does_not_mask_original_error(
 ):
     """回滚补偿时向量库仍不可用：只记日志，接口仍返回原始入库失败原因。"""
 
-    def fake_ingest(path, source, doc_id):
+    def fake_ingest(path, source, doc_id, course_id=None):
         if source == "b.md":
             raise BusinessException("模拟向量服务故障")
         return 1
@@ -128,7 +129,7 @@ async def test_upload_success_saves_rows_and_files(
 ):
     ingested = []
 
-    def fake_ingest(path, source, doc_id):
+    def fake_ingest(path, source, doc_id, course_id=None):
         ingested.append((Path(path).name, source, doc_id))
         return 2
 
@@ -241,7 +242,7 @@ async def test_preview_missing_document_rejected(client, seeded, kb_dir):
 async def test_reingest_document(client, seeded, kb_dir, monkeypatch):
     ingested = []
 
-    def fake_ingest(path, source, doc_id):
+    def fake_ingest(path, source, doc_id, course_id=None):
         ingested.append((source, doc_id))
         return 1
 
@@ -401,3 +402,88 @@ async def test_reingest_clears_pending_cleanup_task(
     assert resp.json()["data"]["ingested"] is True
     db.expire_all()
     assert db.query(VectorCleanupTask).count() == 0
+
+
+async def test_upload_binds_course_and_returns_course_name(
+    client, seeded, kb_dir, db, monkeypatch
+):
+    """上传时传入 course_id：记录、入库元数据与列表响应都带课程信息。"""
+    ingested = []
+
+    def fake_ingest(path, source, doc_id, course_id=None):
+        ingested.append((source, doc_id, course_id))
+        return 1
+
+    monkeypatch.setattr(document_service.rag_service, "ingest_kb_file", fake_ingest)
+
+    resp = await _upload(
+        client,
+        seeded.admin_headers,
+        [("数据库第一章.md", b"# database\ncontent")],
+        data={"course_id": str(seeded.course_db.id)},
+    )
+    body = resp.json()
+    assert body["code"] == 200
+    item = body["data"][0]
+    assert item["course_id"] == seeded.course_db.id
+    assert item["course_name"] == "数据库原理"
+    assert ingested == [("数据库第一章.md", item["id"], seeded.course_db.id)]
+
+    listed = await client.get("/api/documents", headers=seeded.admin_headers)
+    rows = listed.json()["data"]
+    assert rows[0]["course_name"] == "数据库原理"
+
+    # 重新入库沿用文档绑定的课程
+    db.expire_all()
+    reingested = []
+    monkeypatch.setattr(
+        document_service.rag_service,
+        "ingest_kb_file",
+        lambda path, source, doc_id, course_id=None: reingested.append(course_id) or 1,
+    )
+    await client.post(
+        f"/api/documents/{item['id']}/reingest", headers=seeded.admin_headers
+    )
+    assert reingested == [seeded.course_db.id]
+
+
+async def test_upload_with_unknown_course_rolls_back(
+    client, seeded, kb_dir, db, monkeypatch
+):
+    """course_id 不存在：整批拒绝，不落库也不在磁盘留下文件。"""
+    monkeypatch.setattr(
+        document_service.rag_service, "ingest_kb_file", lambda *a, **k: 1
+    )
+    resp = await _upload(
+        client,
+        seeded.admin_headers,
+        [("note.md", b"# demo")],
+        data={"course_id": "99999"},
+    )
+    body = resp.json()
+    assert body["code"] != 200
+    assert "所选课程不存在" in body["message"]
+    db.expire_all()
+    assert db.query(KbDocument).count() == 0
+    assert list(kb_dir.iterdir()) == []
+
+
+async def test_upload_without_course_is_general_document(
+    client, seeded, kb_dir, db, monkeypatch
+):
+    """不传 course_id 时作为通用资料入库（course_id 为空）。"""
+    captured = []
+
+    def fake_ingest(path, source, doc_id, course_id=None):
+        captured.append(course_id)
+        return 1
+
+    monkeypatch.setattr(document_service.rag_service, "ingest_kb_file", fake_ingest)
+    resp = await _upload(
+        client, seeded.admin_headers, [("通用规范.md", b"general")]
+    )
+    body = resp.json()
+    assert body["code"] == 200
+    assert body["data"][0]["course_id"] is None
+    assert body["data"][0]["course_name"] is None
+    assert captured == [None]
