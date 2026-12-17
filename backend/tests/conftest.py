@@ -20,8 +20,9 @@ os.environ["CHROMA_HOST"] = "127.0.0.1"
 os.environ["CHROMA_PORT"] = "8002"
 os.environ["MCP_HOST"] = "127.0.0.1"
 os.environ["MCP_PORT"] = "8001"
+# 固定学期起点，保证测试里 2026-12-15（周二）落在第 16 个教学周
+os.environ["SEMESTER_START_DATE"] = "2026-08-31"
 
-from datetime import date
 from types import SimpleNamespace
 
 import httpx
@@ -30,7 +31,7 @@ import pytest
 from app.database import Base, SessionLocal, engine
 from app.main import app
 from app.models.course import Course
-from app.models.schedule import Schedule
+from app.models.course_class import CourseClass, StudentCourseClass
 from app.models.study_plan import StudyPlan
 from app.models.user import User
 from app.utils.jwt import create_access_token
@@ -72,8 +73,11 @@ def db():
 
 @pytest.fixture
 def seeded(db):
-    """管理员 1 名、学生 2 名、课程 2 门，各有一条课表与学习计划。
+    """管理员 1 名、学生 2 名、课程 2 门，各有一个教学班（选课关系）与一条学习计划。
 
+    学期起点固定为 2026-08-31：
+    - 2026-12-15（周二，第 16 周）：小白上「数据库原理」第 1-2 节；
+    - 2026-12-16（周三，第 16 周）：小黑上「数据结构」第 3-4 节。
     返回的是 SimpleNamespace，包含 ORM 对象、ID 与已签好的 Bearer 请求头。
     """
     admin = User(
@@ -110,24 +114,37 @@ def seeded(db):
     for row in (admin, stu_a, stu_b, course_db, course_ds):
         db.refresh(row)
 
-    schedule_a = Schedule(
-        user_id=stu_a.id,
-        class_date=date(2026, 12, 15),
-        period="第1-2节",
+    class_a = CourseClass(
         course_id=course_db.id,
+        teacher="张老师",
+        weekday=2,
+        start_period=1,
+        end_period=2,
+        start_week=1,
+        end_week=20,
         location="实验楼A301",
     )
-    schedule_b = Schedule(
-        user_id=stu_b.id,
-        class_date=date(2026, 12, 16),
-        period="第3-4节",
+    class_b = CourseClass(
         course_id=course_ds.id,
+        teacher="李老师",
+        weekday=3,
+        start_period=3,
+        end_period=4,
+        start_week=1,
+        end_week=20,
         location="教学楼B205",
     )
-    plan_b = StudyPlan(user_id=stu_b.id, content="小黑的私有学习计划")
-    db.add_all([schedule_a, schedule_b, plan_b])
+    db.add_all([class_a, class_b])
     db.commit()
-    for row in (schedule_a, schedule_b, plan_b):
+    for row in (class_a, class_b):
+        db.refresh(row)
+
+    enroll_a = StudentCourseClass(user_id=stu_a.id, class_id=class_a.id)
+    enroll_b = StudentCourseClass(user_id=stu_b.id, class_id=class_b.id)
+    plan_b = StudyPlan(user_id=stu_b.id, content="小黑的私有学习计划")
+    db.add_all([enroll_a, enroll_b, plan_b])
+    db.commit()
+    for row in (enroll_a, enroll_b, plan_b):
         db.refresh(row)
 
     return SimpleNamespace(
@@ -136,8 +153,10 @@ def seeded(db):
         stu_b=stu_b,
         course_db=course_db,
         course_ds=course_ds,
-        schedule_a=schedule_a,
-        schedule_b=schedule_b,
+        class_a=class_a,
+        class_b=class_b,
+        enroll_a=enroll_a,
+        enroll_b=enroll_b,
         plan_b=plan_b,
         admin_headers=auth_header(create_access_token(admin.id)),
         aaa_headers=auth_header(create_access_token(stu_a.id)),

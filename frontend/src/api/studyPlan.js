@@ -37,3 +37,21 @@ export function cancelStudyPlanProposal(id) {
     method: 'post'
   })
 }
+
+/** 勾选 / 取消勾选学习计划任务 */
+export function updateStudyPlanTask(taskId, done) {
+  return request({
+    url: `/api/study-plans/tasks/${taskId}`,
+    method: 'patch',
+    data: { done }
+  })
+}
+
+/** 本周学习任务完成率统计（默认当前周，可传 date 指定本周内任意一天） */
+export function getWeeklyStats(params = {}) {
+  return request({
+    url: '/api/study-plans/weekly-stats',
+    method: 'get',
+    params
+  })
+}

@@ -24,7 +24,7 @@ async def call_get_my_schedules(authorization: str, date: str | None = None) -> 
         raise BusinessException(
             message="未找到工具【get_my_schedules】，请确认 MCP 服务是否正常启动"
         )
-    # 3. 调用工具：日期可选，不传则返回全部课表
+    # 3. 调用工具：日期可选，不传则返回本周课表
     payload = {}
     if date:
         payload["date"] = date

@@ -4,27 +4,36 @@
       <template #header>
         <div style="font-size: 16px; font-weight: bold">我的课表</div>
       </template>
-      <div style="margin-bottom: 10px">
+      <div class="toolbar">
         <el-date-picker
           v-model="params.date"
           type="date"
           value-format="YYYY-MM-DD"
-          placeholder="按日期筛选，清空则显示全部"
+          placeholder="按日期查看某一天，清空则显示本周"
           clearable
           @change="handleSearch"
           @clear="handleSearch"
         />
-        <el-button style="margin-left: 8px" type="primary" @click="handleSearch">查询</el-button>
+        <el-button type="primary" @click="handleSearch">查询</el-button>
+        <el-button @click="resetWeek">回到本周</el-button>
+        <span class="toolbar-hint">课程由教学班按周次规则自动展开到具体日期</span>
       </div>
       <el-table
         :data="tableData"
         v-loading="loading"
         :header-cell-style="{ backgroundColor: '#f5f7fa', color: '#333' }"
       >
-        <el-table-column prop="class_date" label="日期" width="140" />
-        <el-table-column prop="period" label="节次" width="120" />
+        <el-table-column prop="date" label="日期" width="120" />
+        <el-table-column prop="weekday_label" label="星期" width="80" />
+        <el-table-column label="节次" width="110">
+          <template #default="{ row }">{{ row.period }}</template>
+        </el-table-column>
         <el-table-column prop="course_name" label="课程" min-width="140" />
-        <el-table-column prop="location" label="地点" />
+        <el-table-column prop="teacher" label="教师" width="100" />
+        <el-table-column prop="location" label="地点" min-width="120" />
+        <el-table-column label="教学周" width="90">
+          <template #default="{ row }">第{{ row.week_no }}周</template>
+        </el-table-column>
       </el-table>
       <div style="margin-top: 10px; display: flex; justify-content: flex-end">
         <el-pagination
@@ -75,7 +84,26 @@ const handleSearch = () => {
   load()
 }
 
+const resetWeek = () => {
+  params.date = null
+  params.page = 1
+  load()
+}
+
 onMounted(() => {
   load()
 })
 </script>
+<style scoped>
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.toolbar-hint {
+  color: #909399;
+  font-size: 12px;
+}
+</style>

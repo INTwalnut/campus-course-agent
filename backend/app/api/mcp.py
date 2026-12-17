@@ -13,7 +13,7 @@ router = APIRouter(prefix="/mcp", tags=["MCP服务调试"])
 async def get_my_schedules_by_mcp(
     _user: Annotated[User, Depends(get_current_user)],
     request: Request,
-    date: Annotated[str | None, Query(description="YYYY-MM-DD， 不传返回全部")] = None,
+    date: Annotated[str | None, Query(description="YYYY-MM-DD，不传返回本周")] = None,
 ):
     authorization = request.headers.get("Authorization") or ""
     data = await mcp_client_service.call_get_my_schedules(authorization, date)

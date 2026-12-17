@@ -1,4 +1,4 @@
-from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -25,6 +25,11 @@ class PlanProposal(Base):
         String(32), nullable=False, comment="生成该提案的对话轮次ID"
     )
     content: Mapped[str] = mapped_column(Text, nullable=False, comment="计划正文")
+    # 模型提案时给出的结构化任务草案：[{date, course, title, duration_min}]；
+    # 用户确认后据此写入 plan_tasks，便于页面勾选完成与统计完成率
+    tasks: Mapped[list | None] = mapped_column(
+        JSON, nullable=True, comment="结构化任务草案（日期/课程/时长/内容）"
+    )
     status: Mapped[str] = mapped_column(
         String(16),
         nullable=False,

@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     # 调整提示词、中间件或执行图后，需要重新验证该值。
     AGENT_RECURSION_LIMIT: int = 14
 
+    # 教学周：第 1 周所在周的周一（YYYY-MM-DD）；留空时默认取最近一个 9 月 1 日所在周的周一
+    SEMESTER_START_DATE: str = ""
+
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env", env_file_encoding="utf-8"
     )
@@ -87,6 +90,10 @@ KB_RRF_K = 60
 KB_SEARCH_TOP_K = 4
 KB_RERANK_THRESHOLD = 0.08
 KB_VECTOR_THRESHOLD = 0.35
+
+# 课表节次与教学周的取值范围（教学班校验使用）
+MAX_PERIOD = 12
+MAX_WEEK = 30
 
 # 单条学习计划内容的长度上限
 STUDY_PLAN_MAX_LENGTH = 2000

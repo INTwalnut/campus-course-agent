@@ -26,6 +26,8 @@ import argparse
 import asyncio
 import json
 import math
+import os
+import re
 import socket
 import statistics
 import subprocess
@@ -50,9 +52,10 @@ from app.config import settings  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 from app.models.chat_turn import ChatTurn  # noqa: E402
 from app.models.course import Course  # noqa: E402
+from app.models.course_class import CourseClass, StudentCourseClass  # noqa: E402
 from app.models.message import Message  # noqa: E402
 from app.models.plan_proposal import PlanProposal  # noqa: E402
-from app.models.schedule import Schedule  # noqa: E402
+from app.models.plan_task import PlanTask  # noqa: E402
 from app.models.study_plan import StudyPlan  # noqa: E402
 from app.models.tool_call import ToolCall  # noqa: E402
 from app.models.user import User  # noqa: E402
@@ -176,17 +179,90 @@ def reset_eval_data(db, user_ids: list[int]) -> None:
     db.query(PlanProposal).filter(PlanProposal.user_id.in_(user_ids)).delete(
         synchronize_session=False
     )
+    db.query(PlanTask).filter(PlanTask.user_id.in_(user_ids)).delete(
+        synchronize_session=False
+    )
     db.query(StudyPlan).filter(StudyPlan.user_id.in_(user_ids)).delete(
         synchronize_session=False
     )
-    db.query(Schedule).filter(Schedule.user_id.in_(user_ids)).delete(
-        synchronize_session=False
-    )
+    db.query(StudentCourseClass).filter(
+        StudentCourseClass.user_id.in_(user_ids)
+    ).delete(synchronize_session=False)
     db.commit()
+
+
+TEACHER_BY_COURSE = {
+    "数据库原理": "王老师",
+    "数据结构": "李老师",
+    "操作系统": "赵老师",
+    "计算机网络": "周老师",
+    "软件工程": "陈老师",
+}
+
+
+def _period_bounds(period: str) -> tuple[int, int]:
+    numbers = [int(item) for item in re.findall(r"\d+", period or "")]
+    if not numbers:
+        return 1, 1
+    if len(numbers) == 1:
+        return numbers[0], numbers[0]
+    return numbers[0], numbers[1]
+
+
+def ensure_course_class(
+    db,
+    *,
+    course_id: int,
+    teacher: str,
+    weekday: int,
+    start_period: int,
+    end_period: int,
+    start_week: int,
+    end_week: int,
+    location: str,
+) -> CourseClass:
+    """按完整规则查找或创建教学班（评测周次从第 1 周到第 20 周）。"""
+    row = (
+        db.query(CourseClass)
+        .filter(
+            CourseClass.course_id == course_id,
+            CourseClass.teacher == teacher,
+            CourseClass.weekday == weekday,
+            CourseClass.start_period == start_period,
+            CourseClass.end_period == end_period,
+            CourseClass.start_week == start_week,
+            CourseClass.end_week == end_week,
+            CourseClass.location == location,
+        )
+        .first()
+    )
+    if row is None:
+        row = CourseClass(
+            course_id=course_id,
+            teacher=teacher,
+            weekday=weekday,
+            start_period=start_period,
+            end_period=end_period,
+            start_week=start_week,
+            end_week=end_week,
+            location=location,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+    return row
+
+
+def configure_semester(today: date) -> None:
+    """让评测当天为第 1 周：进程与随后拉起的 MCP 子进程共用同一学期起点。"""
+    semester_start = today - timedelta(days=today.isoweekday() - 1)
+    os.environ["SEMESTER_START_DATE"] = semester_start.isoformat()
+    settings.SEMESTER_START_DATE = semester_start.isoformat()
 
 
 def seed_eval_data(today: date) -> SimpleNamespace:
     dates = date_tokens(today)
+    configure_semester(today)
     db = SessionLocal()
     try:
         user_a = ensure_user(db, EVAL_USER_A, EVAL_USER_NAMES[EVAL_USER_A])
@@ -202,7 +278,7 @@ def seed_eval_data(today: date) -> SimpleNamespace:
         }
 
         schedules = [
-            # 评测学生A：今天、明天、下周一、下周三
+            # 评测学生A：今天、明天、下周一、下周三（按星期与周次规则存为教学班）
             (user_a.id, dates["@today"], "第1-2节", "数据库原理", "实验楼A301"),
             (user_a.id, dates["@tomorrow"], "第3-4节", "数据库原理", "实验楼A301"),
             (user_a.id, dates["@tomorrow"], "第5-6节", "数据结构", "教学楼B205"),
@@ -211,16 +287,32 @@ def seed_eval_data(today: date) -> SimpleNamespace:
             # 评测学生B：只有明天有课，用于验证跨用户隔离
             (user_b.id, dates["@tomorrow"], "第7-8节", "计算机网络", "信息楼D404"),
         ]
+        enrollments: dict[tuple[int, int], None] = {}
         for user_id, class_date, period, course_name, location in schedules:
-            db.add(
-                Schedule(
-                    user_id=user_id,
-                    class_date=class_date,
-                    period=period,
-                    course_id=courses[course_name].id,
-                    location=location,
-                )
+            start_period, end_period = _period_bounds(period)
+            class_row = ensure_course_class(
+                db,
+                course_id=courses[course_name].id,
+                teacher=TEACHER_BY_COURSE[course_name],
+                weekday=class_date.isoweekday(),
+                start_period=start_period,
+                end_period=end_period,
+                start_week=1,
+                end_week=20,
+                location=location,
             )
+            enrollments[(user_id, class_row.id)] = None
+        for user_id, class_id in enrollments:
+            exists = (
+                db.query(StudentCourseClass)
+                .filter(
+                    StudentCourseClass.user_id == user_id,
+                    StudentCourseClass.class_id == class_id,
+                )
+                .first()
+            )
+            if exists is None:
+                db.add(StudentCourseClass(user_id=user_id, class_id=class_id))
         db.commit()
 
         token = create_access_token(user_a.id)
@@ -651,9 +743,14 @@ def collect_db_stats(since_turn_id: int, user_id: int) -> dict:
             for flag in turn.guard_flags.split(",")
             if flag
         )
+        plan_tasks = (
+            db.query(PlanTask).filter(PlanTask.user_id == user_id).all()
+        )
         return {
             "turns": len(turns),
             "tool_calls": len(calls),
+            "plan_tasks": len(plan_tasks),
+            "plan_tasks_done": sum(1 for task in plan_tasks if task.done),
             "tool_ok_rate": (
                 sum(1 for call in calls if call.ok) / len(calls) if calls else None
             ),
@@ -919,6 +1016,12 @@ def build_report(
         lines.append(
             f"- 资料事实校验命中 **{db_stats['guarded_turns']}** 轮（回答含未出现在资料片段中的课程/日期）：{detail}"
         )
+    if db_stats.get("plan_tasks") is not None:
+        lines.append(
+            f"- 学习计划结构化任务 **{db_stats.get('plan_tasks', 0)}** 项"
+            f"（已完成 {db_stats.get('plan_tasks_done', 0)} 项），"
+            "确认保存时由 `save_study_plan` 的 tasks 参数落库到 `plan_tasks`"
+        )
     if db_stats["avg_prompt_tokens"] is not None:
         lines.append(
             f"- token 统计：平均 prompt {db_stats['avg_prompt_tokens']}、completion "
@@ -1104,6 +1207,8 @@ async def run(args) -> int:
 
     mcp_proc = None
     try:
+        # 必须在拉起 MCP 子进程之前设置学期起点，子进程会继承该环境变量
+        configure_semester(today)
         mcp_proc = ensure_mcp_server(not args.no_mcp_autostart)
         ctx = seed_eval_data(today)
         run_stamp = datetime.now().strftime("%Y%m%d%H%M%S")

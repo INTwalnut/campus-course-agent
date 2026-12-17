@@ -1,33 +1,14 @@
 import request from '@/utils/request'
 
-/** 课表分页列表：学生查自己；管理员可传 user_id / date；返回 list + total */
+/**
+ * 课表查询（按教学班周次规则展开）：
+ * 学生查自己；管理员可传 user_id。
+ * 传 date 查当天，传 week 查整周，都不传则返回当前周。
+ */
 export function listSchedulesApi(params = {}) {
   return request({
     url: '/api/schedules',
     method: 'get',
     params
-  })
-}
-
-export function createScheduleApi(data) {
-  return request({
-    url: '/api/schedules',
-    method: 'post',
-    data
-  })
-}
-
-export function updateScheduleApi(id, data) {
-  return request({
-    url: `/api/schedules/${id}`,
-    method: 'put',
-    data
-  })
-}
-
-export function deleteScheduleApi(id) {
-  return request({
-    url: `/api/schedules/${id}`,
-    method: 'delete'
   })
 }

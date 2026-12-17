@@ -33,19 +33,33 @@ CREATE TABLE course (
 	UNIQUE (code)
 )COMMENT='课程信息表';
 
-CREATE TABLE schedules (
+CREATE TABLE course_classes (
 	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
-	user_id INTEGER NOT NULL COMMENT '学生ID', 
-	class_date DATE NOT NULL COMMENT '上课日期', 
-	period VARCHAR(50) NOT NULL COMMENT '节次', 
 	course_id INTEGER NOT NULL COMMENT '课程ID', 
-	location VARCHAR(100) COMMENT '地点', 
+	teacher VARCHAR(50) NOT NULL COMMENT '任课教师', 
+	weekday INTEGER NOT NULL COMMENT '星期：1-7（周一至周日）', 
+	start_period INTEGER NOT NULL COMMENT '开始节次', 
+	end_period INTEGER NOT NULL COMMENT '结束节次', 
+	start_week INTEGER NOT NULL COMMENT '起始教学周', 
+	end_week INTEGER NOT NULL COMMENT '结束教学周', 
+	location VARCHAR(100) COMMENT '上课地点', 
 	create_time DATETIME NOT NULL COMMENT '创建时间', 
 	update_time DATETIME NOT NULL COMMENT '更新时间', 
 	PRIMARY KEY (id), 
-	FOREIGN KEY(user_id) REFERENCES users (id), 
 	FOREIGN KEY(course_id) REFERENCES course (id)
-)COMMENT='课表信息';
+)COMMENT='教学班（周次规则）';
+
+CREATE TABLE student_course_classes (
+	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
+	user_id INTEGER NOT NULL COMMENT '学生ID', 
+	class_id INTEGER NOT NULL COMMENT '教学班ID', 
+	create_time DATETIME NOT NULL COMMENT '创建时间', 
+	update_time DATETIME NOT NULL COMMENT '更新时间', 
+	PRIMARY KEY (id), 
+	CONSTRAINT uq_student_course_class_user_class UNIQUE (user_id, class_id), 
+	FOREIGN KEY(user_id) REFERENCES users (id), 
+	FOREIGN KEY(class_id) REFERENCES course_classes (id) ON DELETE CASCADE
+)COMMENT='学生选课关系';
 
 CREATE TABLE study_plans (
 	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
@@ -59,11 +73,31 @@ CREATE TABLE study_plans (
 	FOREIGN KEY(user_id) REFERENCES users (id)
 )COMMENT='学习计划';
 
+CREATE TABLE plan_tasks (
+	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
+	plan_id INTEGER NOT NULL COMMENT '所属学习计划ID', 
+	user_id INTEGER NOT NULL COMMENT '用户ID', 
+	task_date DATE NOT NULL COMMENT '任务日期', 
+	course_id INTEGER COMMENT '关联课程ID（可为空）', 
+	title VARCHAR(255) NOT NULL COMMENT '任务内容', 
+	duration_min INTEGER NOT NULL COMMENT '预计时长（分钟）', 
+	done BOOL NOT NULL COMMENT '是否完成', 
+	create_time DATETIME NOT NULL COMMENT '创建时间', 
+	update_time DATETIME NOT NULL COMMENT '更新时间', 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(plan_id) REFERENCES study_plans (id) ON DELETE CASCADE, 
+	FOREIGN KEY(user_id) REFERENCES users (id), 
+	FOREIGN KEY(course_id) REFERENCES course (id) ON DELETE SET NULL
+)COMMENT='学习计划任务项';
+CREATE INDEX ix_plan_tasks_plan_id ON plan_tasks (plan_id);
+CREATE INDEX ix_plan_tasks_user_date ON plan_tasks (user_id, task_date);
+
 CREATE TABLE plan_proposals (
 	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
 	user_id INTEGER NOT NULL COMMENT '用户ID', 
 	turn_id VARCHAR(32) NOT NULL COMMENT '生成该提案的对话轮次ID', 
 	content TEXT NOT NULL COMMENT '计划正文', 
+	tasks JSON COMMENT '结构化任务草案（日期/课程/时长/内容）', 
 	status VARCHAR(16) NOT NULL COMMENT '状态：pending / confirmed / cancelled', 
 	plan_id INTEGER COMMENT '确认后生成的学习计划ID', 
 	create_time DATETIME NOT NULL COMMENT '创建时间', 
@@ -182,8 +216,13 @@ INSERT IGNORE INTO `course` (`id`, `name`, `code`, `description`, `status`, `cre
 (1, '数据库原理', 'CS101', '关系模型、SQL、事务与索引', 1, NOW(), NOW()),
 (2, '数据结构', 'CS102', '线性表、树、图与常用排序算法', 1, NOW(), NOW());
 
--- 课表日期请按实际演示日期调整，下面的日期用于演示“明天有什么课”
-INSERT IGNORE INTO `schedules` (`id`, `user_id`, `class_date`, `period`, `course_id`, `location`, `create_time`, `update_time`) VALUES
-(1, 2, '2026-12-15', '第1-2节', 1, '实验楼A301', NOW(), NOW()),
-(2, 2, '2026-12-16', '第3-4节', 2, '教学楼B205', NOW(), NOW()),
-(3, 3, '2026-12-15', '第5-6节', 2, '教学楼B205', NOW(), NOW());
+-- 课表演示数据：教学班（周次规则）+ 选课关系
+-- 学期起点默认取最近一个 9 月 1 日所在周的周一，可在 backend/.env 用 SEMESTER_START_DATE 调整
+INSERT IGNORE INTO `course_classes` (`id`, `course_id`, `teacher`, `weekday`, `start_period`, `end_period`, `start_week`, `end_week`, `location`, `create_time`, `update_time`) VALUES
+(1, 1, '张老师', 2, 1, 2, 1, 16, '实验楼A301', NOW(), NOW()),
+(2, 2, '李老师', 3, 3, 4, 1, 16, '教学楼B205', NOW(), NOW());
+
+INSERT IGNORE INTO `student_course_classes` (`id`, `user_id`, `class_id`, `create_time`, `update_time`) VALUES
+(1, 2, 1, NOW(), NOW()),
+(2, 2, 2, NOW(), NOW()),
+(3, 3, 2, NOW(), NOW());

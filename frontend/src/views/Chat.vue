@@ -84,6 +84,12 @@
               </span>
             </div>
             <div class="proposal-preview">{{ proposalPreview(message.planProposal.content) }}</div>
+            <div
+              v-if="message.planProposal.tasks && message.planProposal.tasks.length"
+              class="proposal-tasks"
+            >
+              含 {{ message.planProposal.tasks.length }} 项结构化任务，确认保存后可在「学习计划」页勾选完成
+            </div>
             <div v-if="message.planProposal.status === 'pending'" class="proposal-actions">
               <el-button
                 type="primary"
@@ -565,6 +571,11 @@ onBeforeUnmount(() => {
   border: 1px solid #d9ecff;
   border-radius: 8px;
   background-color: #f4f9ff;
+}
+.proposal-tasks {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #909399;
 }
 .proposal-head {
   display: flex;

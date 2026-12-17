@@ -17,6 +17,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.dependencies.mcp_auth import user_id_form_authorization
 from app.models.course import Course
+from app.schemas.study_plan import PlanTaskDraft
 from app.services import course_service, rag_service, safety_service, study_plan_service
 from app.services.schedule_service import list_schedules_as_dict
 
@@ -51,11 +52,11 @@ def get_my_schedules(
     date: Annotated[
         str | None,
         Field(
-            description="可选参数，上课的日期，格式：YYYY-MM-DD，不传则返回全部的列表"
+            description="可选参数，查询的日期，格式：YYYY-MM-DD；不传则返回本周（周一到周日）的课表"
         ),
     ] = None,
 ) -> dict:
-    """查询当前登录用户自己的课程表（每次返回一节课的记录）。学生查“我明天有什么课/这周有几门课”，或需要按课程与时间安排学习计划时调用。identity 由 MCP 从 Authorization 自动确定，不需要传用户 ID。"""
+    """查询当前登录用户自己的课程表：教学班按周次规则展开为具体日期的课程，按日期、节次排序。传 date 返回该日课程，不传返回本周课程；每条包含日期、星期、节次、课程名称、任课教师与地点。学生查“我明天有什么课/这周有几门课”，或需要按课程与时间安排学习计划时调用。identity 由 MCP 从 Authorization 自动确定，不需要传用户 ID。"""
     try:
         user_id = _current_user_id()
         db = SessionLocal()
@@ -121,8 +122,14 @@ def save_study_plan(
     content: Annotated[
         str, Field(description="要提交确认的完整学习计划正文，含日期、任务与时长")
     ],
+    tasks: Annotated[
+        list[PlanTaskDraft] | None,
+        Field(
+            description="结构化任务数组（与正文一致）：每项含 date（YYYY-MM-DD）、course（课程名称，可为空）、title（任务内容）、duration_min（预计分钟数）"
+        ),
+    ] = None,
 ) -> dict:
-    """为当前登录用户生成一条待确认的学习计划提案：不会直接写入学习计划，需要用户在页面上点击“确认保存”后才会落库。只有用户明确要求“保存/记录/记下来/存下来”时才调用；用户身份由 MCP 从 Authorization 自动确定，不需要传用户 ID；同一轮对话最多一条。"""
+    """为当前登录用户生成一条待确认的学习计划提案：不会直接写入学习计划，需要用户在页面上点击“确认保存”后才会落库，并将 tasks 转为可勾选的学习任务。只有用户明确要求“保存/记录/记下来/存下来”时才调用；调用时请同时给出 content 与 tasks；用户身份由 MCP 从 Authorization 自动确定，不需要传用户 ID；同一轮对话最多一条。"""
     try:
         user_id = _current_user_id()
         turn_id = _current_turn_id()
@@ -131,12 +138,15 @@ def save_study_plan(
 
     db = SessionLocal()
     try:
-        proposal = study_plan_service.propose_plan(db, user_id, content, turn_id)
+        proposal = study_plan_service.propose_plan(
+            db, user_id, content, turn_id, tasks=tasks
+        )
         return {
             "saved": False,
             "status": proposal.status,
             "proposal_id": proposal.id,
             "requires_confirmation": True,
+            "task_count": len(proposal.tasks or []),
             "preview": proposal.content[:120],
             "message": "已生成待确认的学习计划，需要用户在页面上点击“确认保存”后才会写入学习计划",
         }
