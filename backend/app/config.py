@@ -28,8 +28,9 @@ class Settings(BaseSettings):
     CHROMA_HOST: str = "127.0.0.1"
     CHROMA_PORT: int = 8002
     CHROMA_COLLECTION: str = "course_docs"
-    # 14 是本节的演示预算：当前简单图为 6 次“模型→工具”往返及最终回答留出步数。
-    # 不是框架默认值；增加中间件或改变执行图后，需要重新验证预算
+    # Agent 单轮最多执行的图步数：6 次「模型→工具」往返 + 1 次最终回答，再留一步余量。
+    # 超过该预算通常意味着模型在反复调用工具，直接截断比继续消耗 token 更安全；
+    # 调整提示词、中间件或执行图后，需要重新验证该值。
     AGENT_RECURSION_LIMIT: int = 14
 
     model_config = SettingsConfigDict(

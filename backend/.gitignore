@@ -7,6 +7,7 @@ __pycache__/
 .env
 
 # 运行时产物：上传文件、Chroma 向量库
+uploads/
 data/
 
 # 测试与工具缓存

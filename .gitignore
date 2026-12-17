@@ -1,0 +1,27 @@
+# 本地环境与密钥：模板保留，真实配置只留在本地
+.env
+*.env.*
+!.env.example
+!frontend/.env.development
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+backend/.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# 运行时产物：上传文件与向量库数据
+backend/uploads/
+backend/data/
+
+# 个人工作区与系统文件
+.workbuddy/
+.DS_Store
+Thumbs.db

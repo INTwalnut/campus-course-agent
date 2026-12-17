@@ -73,7 +73,7 @@ CREATE TABLE kb_documents (
 
 -- ----------------------------
 -- 演示数据（可选）：管理员与两名学生、两门课程、几条课表
--- 密码均为脚手架里原有的示例账号，正式使用请自行修改
+-- 演示账号：admin/admin（管理员）、aaa/123、bbb/123（学生），正式使用请自行修改
 -- ----------------------------
 INSERT IGNORE INTO `users` (`id`, `username`, `password`, `name`, `role`, `email`, `phone`, `avatar`, `status`, `create_time`, `update_time`) VALUES
 (1, 'admin', '$2b$12$ypJClLKejFCsyn2eltOco.YAmXory0HFjh7E/oHu9MBzDZZ6wYSSi', '管理员', 'admin', 'admin@system.cn', '13988776699', NULL, 1, NOW(), NOW()),

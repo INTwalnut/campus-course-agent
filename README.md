@@ -4,7 +4,7 @@
 
 技术栈：Vue 3 + Element Plus / FastAPI + SQLAlchemy + MySQL / FastMCP / LangChain ReAct Agent / Chroma + bge-m3。
 
-## 三个进程
+## 四个进程
 
 | 进程 | 地址 | 职责 |
 |---|---|---|
@@ -41,6 +41,14 @@ cd frontend
 npm install
 npm run dev
 ```
+
+## 演示账号
+
+| 用户名 | 密码 | 角色 |
+|---|---|---|
+| `admin` | `admin` | 管理员（管课程、排课、传资料） |
+| `aaa` | `123` | 学生「小白」 |
+| `bbb` | `123` | 学生「小黑」 |
 
 ## 配置 `backend/.env`
 
@@ -103,7 +111,6 @@ backend/
 frontend/src/
   api/              接口封装（chat.js 负责 SSE 解析）
   views/            Chat.vue（课程助手）、Documents.vue（文档管理）等
-docs/tutorial-notes/ 教程各节要点摘录
 sql/backend.sql     完整表结构 + 演示数据
 ```
 
@@ -113,4 +120,4 @@ sql/backend.sql     完整表结构 + 演示数据
 - **对话返回「未配置 LLM_API_KEY」**：`.env` 里没填对话模型密钥，改完要重启 FastAPI。
 - **对话只跑到「正在加载课程工具」就报错**：MCP 服务没启动，或 8001 被占用。
 - **检索有结果但回答不准**：分块为 500 字符、重叠 50，长文档建议先按小节整理；换过向量模型后要对文档点一次「重新入库」。
-- **改了 MCP 工具或提示词**：三个进程都要重启，否则仍用旧定义。
+- **改了 MCP 工具或提示词**：改 MCP 工具需重启 MCP 与 FastAPI（FastAPI 启动时加载工具定义）；只改提示词重启 FastAPI 即可。
