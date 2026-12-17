@@ -524,6 +524,8 @@ async def test_ask_returns_conversation_id_and_persists(monkeypatch, db, seeded)
         "answer": "明天没有课。",
         "tools_used": [],
         "conversation_id": conversation.id,
+        "plan_proposal": None,
+        "guard_flags": [],
     }
     assert db.query(Message).count() == 2
 

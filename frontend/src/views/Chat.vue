@@ -72,6 +72,34 @@
             </div>
           </div>
 
+          <!-- 待确认的学习计划：模型只有提案权，用户点击确认后后端才落库 -->
+          <div
+            v-if="message.role === 'assistant' && message.planProposal"
+            class="proposal-card"
+          >
+            <div class="proposal-head">
+              <span class="proposal-title">学习计划提案</span>
+              <span class="proposal-status" :class="message.planProposal.status">
+                {{ proposalStatusText(message.planProposal.status) }}
+              </span>
+            </div>
+            <div class="proposal-preview">{{ proposalPreview(message.planProposal.content) }}</div>
+            <div v-if="message.planProposal.status === 'pending'" class="proposal-actions">
+              <el-button
+                type="primary"
+                size="small"
+                :loading="confirmingId === message.planProposal.id"
+                :disabled="streaming"
+                @click="confirmProposal(message)"
+              >
+                确认保存
+              </el-button>
+              <el-button size="small" :disabled="streaming" @click="cancelProposal(message)">
+                取消
+              </el-button>
+            </div>
+          </div>
+
           <div v-if="message.error" class="bubble-error">{{ message.error }}</div>
         </div>
       </div>
@@ -109,14 +137,15 @@ import {
   listConversations,
   streamChat
 } from '@/api/chat'
+import { cancelStudyPlanProposal, confirmStudyPlanProposal } from '@/api/studyPlan'
 
-const WELCOME = '你好，我是校园课程助手。你可以查询自己的课表、提问课程资料，也可以让我制定学习计划；确认后说“保存”，我才会写入学习计划。'
+const WELCOME = '你好，我是校园课程助手。你可以查询自己的课表、提问课程资料，也可以让我制定学习计划；需要保存时我会先生成待确认计划，你点击「确认保存」后才会写入学习计划。'
 
 // 工具名 -> 页面上的中文说明，后端只回工具名
 const toolLabels = {
   get_my_schedules: '查询我的课表',
   search_course_docs: '检索课程资料',
-  save_study_plan: '保存学习计划'
+  save_study_plan: '生成待确认学习计划'
 }
 
 const conversations = ref([])
@@ -127,6 +156,7 @@ const question = ref('')
 const streaming = ref(false)
 const statusText = ref('')
 const scrollRef = ref(null)
+const confirmingId = ref(null)
 
 const currentTitle = computed(() => {
   const active = conversations.value.find((item) => item.id === conversationId.value)
@@ -149,6 +179,54 @@ function scrollToBottom() {
 
 function labelOf(name) {
   return toolLabels[name] || name
+}
+
+function proposalStatusText(status) {
+  if (status === 'confirmed') return '已保存'
+  if (status === 'cancelled') return '已取消'
+  return '待确认'
+}
+
+function proposalPreview(text, maxLen = 90) {
+  if (!text) return ''
+  const plain = String(text)
+    .replace(/\r\n/g, '\n')
+    .replace(/[#*_>`|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return plain.length > maxLen ? `${plain.slice(0, maxLen)}…` : plain
+}
+
+async function confirmProposal(message) {
+  const proposal = message.planProposal
+  if (!proposal || proposal.status !== 'pending' || confirmingId.value !== null) return
+  confirmingId.value = proposal.id
+  try {
+    const res = await confirmStudyPlanProposal(proposal.id)
+    if (res.code === 200) {
+      proposal.status = 'confirmed'
+      proposal.plan_id = res.data?.id ?? proposal.plan_id
+      ElMessage.success('已保存到学习计划')
+    }
+  } catch {
+    // 请求拦截器已经提示错误
+  } finally {
+    confirmingId.value = null
+  }
+}
+
+async function cancelProposal(message) {
+  const proposal = message.planProposal
+  if (!proposal || proposal.status !== 'pending') return
+  try {
+    const res = await cancelStudyPlanProposal(proposal.id)
+    if (res.code === 200) {
+      proposal.status = 'cancelled'
+      ElMessage.info('已取消保存')
+    }
+  } catch {
+    // 请求拦截器已经提示错误
+  }
 }
 
 function formatTime(value) {
@@ -183,7 +261,12 @@ async function openConversation(conv) {
     const list = res.data || []
     conversationId.value = conv.id
     messages.value = list.length
-      ? list.map((item) => ({ role: item.role, content: item.content, steps: [] }))
+      ? list.map((item) => ({
+          role: item.role,
+          content: item.content,
+          steps: [],
+          planProposal: item.plan_proposal || null
+        }))
       : [{ role: 'assistant', content: WELCOME, steps: [] }]
     statusText.value = ''
     scrollToBottom()
@@ -261,6 +344,7 @@ function handleSend() {
       case 'done':
         current.pending = false
         current.content = event.answer || current.content
+        if (event.plan_proposal) current.planProposal = event.plan_proposal
         statusText.value = ''
         // 新会话在 done 事件里拿到后端创建的 ID；已有会话保持同一个 ID
         if (event.conversation_id != null) {
@@ -473,6 +557,45 @@ onBeforeUnmount(() => {
   margin-top: 6px;
   font-size: 12px;
   color: #f56c6c;
+}
+.proposal-card {
+  max-width: 76%;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid #d9ecff;
+  border-radius: 8px;
+  background-color: #f4f9ff;
+}
+.proposal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: bold;
+  color: #303133;
+}
+.proposal-status {
+  font-size: 12px;
+  font-weight: normal;
+  color: #e6a23c;
+}
+.proposal-status.confirmed {
+  color: #67c23a;
+}
+.proposal-status.cancelled {
+  color: #909399;
+}
+.proposal-preview {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #606266;
+  word-break: break-word;
+}
+.proposal-actions {
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
 }
 .chat-footer {
   padding: 12px 16px;

@@ -19,3 +19,15 @@ class StudyPlanResponse(BaseModel):
     create_time: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PlanProposalResponse(BaseModel):
+    """待确认的学习计划提案。"""
+
+    id: int
+    status: str
+    content: str
+    plan_id: int | None = None
+    create_time: datetime | None = None
+
+    model_config = ConfigDict(from_attributes=True)

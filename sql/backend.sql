@@ -59,6 +59,21 @@ CREATE TABLE study_plans (
 	FOREIGN KEY(user_id) REFERENCES users (id)
 )COMMENT='学习计划';
 
+CREATE TABLE plan_proposals (
+	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
+	user_id INTEGER NOT NULL COMMENT '用户ID', 
+	turn_id VARCHAR(32) NOT NULL COMMENT '生成该提案的对话轮次ID', 
+	content TEXT NOT NULL COMMENT '计划正文', 
+	status VARCHAR(16) NOT NULL COMMENT '状态：pending / confirmed / cancelled', 
+	plan_id INTEGER COMMENT '确认后生成的学习计划ID', 
+	create_time DATETIME NOT NULL COMMENT '创建时间', 
+	update_time DATETIME NOT NULL COMMENT '更新时间', 
+	PRIMARY KEY (id), 
+	CONSTRAINT uq_plan_proposals_user_turn UNIQUE (user_id, turn_id), 
+	FOREIGN KEY(user_id) REFERENCES users (id), 
+	FOREIGN KEY(plan_id) REFERENCES study_plans (id) ON DELETE SET NULL
+)COMMENT='待确认的学习计划提案';
+
 CREATE TABLE vector_cleanup_tasks (
 	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
 	doc_id INTEGER NOT NULL COMMENT '待清理的文档ID', 
@@ -98,6 +113,7 @@ CREATE TABLE chat_turns (
 	completion_tokens INTEGER COMMENT '生成 token 数', 
 	status VARCHAR(20) NOT NULL COMMENT '状态：success / error', 
 	error_message VARCHAR(500) COMMENT '失败原因', 
+	guard_flags VARCHAR(255) COMMENT '安全校验标记（逗号分隔，如未在资料中出现的课程/日期）', 
 	create_time DATETIME NOT NULL COMMENT '创建时间', 
 	update_time DATETIME NOT NULL COMMENT '更新时间', 
 	PRIMARY KEY (id), 

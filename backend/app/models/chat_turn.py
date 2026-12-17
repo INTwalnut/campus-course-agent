@@ -42,3 +42,6 @@ class ChatTurn(Base):
     error_message: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="失败原因"
     )
+    guard_flags: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, comment="安全校验标记（逗号分隔，如未在资料中出现的课程/日期）"
+    )

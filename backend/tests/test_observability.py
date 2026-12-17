@@ -139,6 +139,27 @@ def test_record_turn_persists_turn_and_tool_calls(db, seeded):
     assert len(calls[1].error_message) == 500
 
 
+def test_record_turn_persists_guard_flags(db, seeded):
+    turn = observability_service.record_turn(
+        user_id=seeded.stu_a.id,
+        conversation_id="conv-guard",
+        turn_id="b" * 32,
+        question="查资料",
+        answer="回答",
+        guard_flags=["量子力学", "2026-12-18"],
+    )
+    assert turn.guard_flags == "量子力学,2026-12-18"
+
+    turn2 = observability_service.record_turn(
+        user_id=seeded.stu_a.id,
+        conversation_id="conv-guard",
+        turn_id="c" * 32,
+        question="查资料",
+        answer="回答",
+    )
+    assert turn2.guard_flags is None
+
+
 # ---------------------------------------------------------------- 非流式 ask
 
 
@@ -191,6 +212,8 @@ async def test_ask_records_turn_with_tools_and_usage(monkeypatch, db, seeded):
         "answer": "明天没有课。",
         "tools_used": ["get_my_schedules"],
         "conversation_id": conversation.id,
+        "plan_proposal": None,
+        "guard_flags": [],
     }
 
     db.expire_all()

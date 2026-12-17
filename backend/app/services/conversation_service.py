@@ -9,7 +9,9 @@ from app.common.exceptions import BusinessException
 from app.common.response import PageResponse
 from app.models.conversation import Conversation
 from app.models.message import Message
+from app.models.plan_proposal import PlanProposal
 from app.schemas.conversation import ConversationResponse, MessageResponse
+from app.schemas.study_plan import PlanProposalResponse
 
 DEFAULT_TITLE = "新会话"
 TITLE_MAX_LENGTH = 30
@@ -90,7 +92,7 @@ def list_conversations(
 def list_messages(
     db: Session, user_id: int, conversation_id: int
 ) -> list[MessageResponse]:
-    """按时间顺序返回会话内的全部消息。"""
+    """按时间顺序返回会话内的全部消息，并为助手消息附上对应的待确认计划。"""
     conversation = get_conversation(db, user_id, conversation_id)
     rows = (
         db.query(Message)
@@ -98,13 +100,53 @@ def list_messages(
         .order_by(Message.id.asc())
         .all()
     )
-    return [MessageResponse.model_validate(row) for row in rows]
+    turn_ids = [
+        row.turn_id for row in rows if row.role == "assistant" and row.turn_id
+    ]
+    proposals: dict[str, PlanProposalResponse] = {}
+    if turn_ids:
+        proposal_rows = (
+            db.query(PlanProposal)
+            .filter(
+                PlanProposal.user_id == user_id,
+                PlanProposal.turn_id.in_(turn_ids),
+            )
+            .all()
+        )
+        proposals = {
+            row.turn_id: PlanProposalResponse.model_validate(row)
+            for row in proposal_rows
+        }
+    items: list[MessageResponse] = []
+    for row in rows:
+        item = MessageResponse.model_validate(row)
+        if row.role == "assistant" and row.turn_id in proposals:
+            item.plan_proposal = proposals[row.turn_id]
+        items.append(item)
+    return items
 
 
 def delete_conversation(db: Session, user_id: int, conversation_id: int) -> None:
-    """删除会话及其消息；聊天追踪（chat_turns）保留用于审计与统计。"""
+    """删除会话及其消息、以及这些轮次尚未确认的计划提案。
+
+    聊天追踪（chat_turns）与已保存的学习计划保留用于审计与统计。
+    """
     conversation = get_conversation(db, user_id, conversation_id)
-    # SQLite 默认不开启外键级联，这里显式删除消息，避免依赖数据库配置
+    # SQLite 默认不开启外键级联，这里显式删除消息与提案，避免依赖数据库配置
+    turn_ids = [
+        row[0]
+        for row in db.query(Message.turn_id)
+        .filter(
+            Message.conversation_id == conversation.id,
+            Message.turn_id.isnot(None),
+        )
+        .all()
+    ]
+    if turn_ids:
+        db.query(PlanProposal).filter(
+            PlanProposal.user_id == user_id,
+            PlanProposal.turn_id.in_(turn_ids),
+        ).delete(synchronize_session=False)
     db.query(Message).filter(Message.conversation_id == conversation.id).delete(
         synchronize_session=False
     )

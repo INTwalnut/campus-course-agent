@@ -21,6 +21,7 @@ frontend/dist/
 backend/uploads/
 backend/data/
 backend/eval/mcp_eval.log
+backend/eval/last_result.json
 
 # 个人工作区与系统文件
 .workbuddy/

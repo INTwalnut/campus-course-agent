@@ -33,6 +33,7 @@ def record_turn(
     status: str = "success",
     error_message: str | None = None,
     tool_calls: list[dict] | None = None,
+    guard_flags: list[str] | None = None,
 ) -> ChatTurn:
     """写入一轮对话及其工具调用；数据库异常向上抛出，由调用方决定是否忽略。"""
     db: Session = SessionLocal()
@@ -49,6 +50,9 @@ def record_turn(
             completion_tokens=completion_tokens,
             status=status,
             error_message=_truncate(error_message),
+            guard_flags=(
+                ",".join(guard_flags)[:255] if guard_flags else None
+            ),
         )
         db.add(turn)
         # 先 flush 拿到自增主键，工具调用行需要引用它
