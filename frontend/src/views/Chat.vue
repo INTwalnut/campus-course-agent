@@ -1,12 +1,48 @@
 <template>
   <div class="chat-page">
+    <el-card class="conv-card" :body-style="{ padding: '0' }">
+      <template #header>
+        <div class="conv-header">
+          <span class="conv-heading">会话</span>
+          <el-button type="primary" link :disabled="streaming" @click="newConversation">
+            新建会话
+          </el-button>
+        </div>
+      </template>
+      <div class="conv-list">
+        <div
+          v-for="item in conversations"
+          :key="item.id"
+          class="conv-item"
+          :class="{ active: item.id === conversationId }"
+          @click="openConversation(item)"
+        >
+          <div class="conv-info">
+            <div class="conv-title" :title="item.title">{{ item.title }}</div>
+            <div class="conv-meta">
+              {{ formatTime(item.last_active_time) }} · {{ item.message_count }} 条消息
+            </div>
+          </div>
+          <el-button
+            class="conv-delete"
+            link
+            type="danger"
+            :disabled="streaming"
+            @click.stop="removeConversation(item)"
+          >
+            删除
+          </el-button>
+        </div>
+        <div v-if="!conversations.length" class="conv-empty">
+          还没有会话，发一条消息就会自动创建
+        </div>
+      </div>
+    </el-card>
+
     <el-card class="chat-card" :body-style="{ padding: '0' }">
       <template #header>
         <div class="chat-header">
-          <div class="chat-title">课程助手</div>
-          <el-button link type="primary" :disabled="streaming" @click="clearChat">
-            清空对话
-          </el-button>
+          <div class="chat-title">{{ currentTitle }}</div>
         </div>
       </template>
 
@@ -63,11 +99,16 @@
 <script setup>
 defineOptions({ name: 'Chat' })
 
-import { nextTick, onBeforeUnmount, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
-import { streamChat } from '@/api/chat'
+import {
+  deleteConversation as deleteConversationApi,
+  listConversationMessages,
+  listConversations,
+  streamChat
+} from '@/api/chat'
 
 const WELCOME = '你好，我是校园课程助手。你可以查询自己的课表、提问课程资料，也可以让我制定学习计划；确认后说“保存”，我才会写入学习计划。'
 
@@ -78,22 +119,21 @@ const toolLabels = {
   save_study_plan: '保存学习计划'
 }
 
+const conversations = ref([])
+// 当前会话 ID；null 表示新会话，发送第一条消息后由后端创建并在 done 事件里返回
+const conversationId = ref(null)
 const messages = ref([{ role: 'assistant', content: WELCOME, steps: [] }])
 const question = ref('')
 const streaming = ref(false)
 const statusText = ref('')
 const scrollRef = ref(null)
-// 同一次页面会话复用同一个 conversation_id，后端用它把多轮对话串起来做追踪
-const conversationId = ref(createConversationId())
+
+const currentTitle = computed(() => {
+  const active = conversations.value.find((item) => item.id === conversationId.value)
+  return active ? active.title : '新会话'
+})
 
 let controller = null
-
-function createConversationId() {
-  if (globalThis.crypto?.randomUUID) {
-    return globalThis.crypto.randomUUID().replace(/-/g, '')
-  }
-  return `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 10)}`
-}
 
 function renderMarkdown(text) {
   // marked 会把 Markdown 转成 HTML，DOMPurify 负责去掉危险标签与属性
@@ -107,16 +147,69 @@ function scrollToBottom() {
   })
 }
 
-function buildHistory() {
-  // 只把文字问答带进历史，处理过程与未完成的回答都不传
-  return messages.value
-    .filter((item) => item.content && !item.error && !item.pending)
-    .slice(-50)
-    .map((item) => ({ role: item.role, content: item.content }))
-}
-
 function labelOf(name) {
   return toolLabels[name] || name
+}
+
+function formatTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+async function loadConversations() {
+  try {
+    const res = await listConversations({ page: 1, page_size: 50 })
+    conversations.value = res.data?.list || []
+  } catch {
+    // 请求拦截器已经提示错误，这里保留当前列表
+  }
+}
+
+function newConversation() {
+  if (streaming.value) return
+  conversationId.value = null
+  messages.value = [{ role: 'assistant', content: WELCOME, steps: [] }]
+  statusText.value = ''
+  scrollToBottom()
+}
+
+async function openConversation(conv) {
+  if (streaming.value || conv.id === conversationId.value) return
+  try {
+    const res = await listConversationMessages(conv.id)
+    const list = res.data || []
+    conversationId.value = conv.id
+    messages.value = list.length
+      ? list.map((item) => ({ role: item.role, content: item.content, steps: [] }))
+      : [{ role: 'assistant', content: WELCOME, steps: [] }]
+    statusText.value = ''
+    scrollToBottom()
+  } catch {
+    // 请求拦截器已经提示错误
+  }
+}
+
+async function removeConversation(conv) {
+  if (streaming.value) return
+  try {
+    await ElMessageBox.confirm(`删除会话「${conv.title}」及其全部消息？`, '删除会话', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消'
+    })
+  } catch {
+    return
+  }
+  try {
+    await deleteConversationApi(conv.id)
+    if (conversationId.value === conv.id) newConversation()
+    await loadConversations()
+  } catch {
+    // 请求拦截器已经提示错误
+  }
 }
 
 function handleSend() {
@@ -127,7 +220,6 @@ function handleSend() {
   }
   if (streaming.value) return
 
-  const history = buildHistory()
   messages.value.push({ role: 'user', content: text, steps: [] })
   // 用一个占位消息承接流式内容，避免每来一个 token 就改动数组结构
   const answer = { role: 'assistant', content: '', steps: [], pending: true, error: '' }
@@ -140,7 +232,11 @@ function handleSend() {
   controller = new AbortController()
   scrollToBottom()
 
-  streamChat({ question: text, history, conversation_id: conversationId.value }, (event) => {
+  // 历史消息由后端按 conversation_id 读取，这里不再上传本地历史
+  const payload = { question: text }
+  if (conversationId.value !== null) payload.conversation_id = conversationId.value
+
+  streamChat(payload, (event) => {
     switch (event.type) {
       case 'status':
         statusText.value = event.message || ''
@@ -166,6 +262,11 @@ function handleSend() {
         current.pending = false
         current.content = event.answer || current.content
         statusText.value = ''
+        // 新会话在 done 事件里拿到后端创建的 ID；已有会话保持同一个 ID
+        if (event.conversation_id != null) {
+          conversationId.value = event.conversation_id
+          loadConversations()
+        }
         break
       case 'error':
         current.pending = false
@@ -198,11 +299,13 @@ function handleStop() {
   if (controller) controller.abort()
 }
 
-function clearChat() {
-  if (streaming.value) return
-  messages.value = [{ role: 'assistant', content: WELCOME, steps: [] }]
-  conversationId.value = createConversationId()
-}
+onMounted(async () => {
+  await loadConversations()
+  // 进入页面时打开最近一次会话，没有会话时停留在新会话
+  if (conversations.value.length) {
+    await openConversation(conversations.value[0])
+  }
+})
 
 onBeforeUnmount(() => {
   if (controller) controller.abort()
@@ -213,6 +316,74 @@ onBeforeUnmount(() => {
 .chat-page {
   height: calc(100vh - 100px);
   display: flex;
+}
+.conv-card {
+  width: 240px;
+  margin-right: 12px;
+  display: flex;
+  flex-direction: column;
+}
+.conv-card :deep(.el-card__body) {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0;
+}
+.conv-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.conv-heading {
+  font-size: 15px;
+  font-weight: bold;
+}
+.conv-list {
+  padding: 8px;
+}
+.conv-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.conv-item:hover {
+  background-color: #f5f7fa;
+}
+.conv-item.active {
+  background-color: #ecf5ff;
+}
+.conv-info {
+  flex: 1;
+  min-width: 0;
+}
+.conv-title {
+  overflow: hidden;
+  font-size: 13px;
+  color: #303133;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conv-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #909399;
+}
+.conv-delete {
+  visibility: hidden;
+}
+.conv-item:hover .conv-delete,
+.conv-item.active .conv-delete {
+  visibility: visible;
+}
+.conv-empty {
+  padding: 16px 8px;
+  font-size: 12px;
+  color: #909399;
+  text-align: center;
 }
 .chat-card {
   flex: 1;
@@ -231,8 +402,11 @@ onBeforeUnmount(() => {
   justify-content: space-between;
 }
 .chat-title {
+  overflow: hidden;
   font-size: 16px;
   font-weight: bold;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chat-body {
   flex: 1;

@@ -9,8 +9,9 @@ from langgraph.errors import GraphRecursionError
 from app.common.exceptions import BusinessException
 from app.config import settings
 from app.models.chat_turn import ChatTurn
+from app.models.conversation import Conversation
 from app.models.tool_call import ToolCall
-from app.services import agent_service, observability_service
+from app.services import agent_service, conversation_service, observability_service
 from tests.helpers import FakeAgent, FakeChunk, parse_sse_events
 
 
@@ -179,19 +180,23 @@ async def test_ask_records_turn_with_tools_and_usage(monkeypatch, db, seeded):
     )
     _patch_agent_deps(monkeypatch, fake)
 
+    conversation = conversation_service.create_conversation(db, seeded.stu_a.id)
     result = await agent_service.ask(
         "明天有什么课",
-        [],
         "Bearer token",
         user_id=seeded.stu_a.id,
-        conversation_id="conv-ask",
+        conversation_id=conversation.id,
     )
-    assert result == {"answer": "明天没有课。", "tools_used": ["get_my_schedules"]}
+    assert result == {
+        "answer": "明天没有课。",
+        "tools_used": ["get_my_schedules"],
+        "conversation_id": conversation.id,
+    }
 
     db.expire_all()
     turn = db.query(ChatTurn).one()
     assert turn.user_id == seeded.stu_a.id
-    assert turn.conversation_id == "conv-ask"
+    assert turn.conversation_id == str(conversation.id)
     assert len(turn.turn_id) == 32
     assert turn.question == "明天有什么课"
     assert turn.answer == "明天没有课。"
@@ -233,7 +238,7 @@ async def test_ask_records_failed_tool_message(monkeypatch, db, seeded):
     )
     _patch_agent_deps(monkeypatch, fake)
 
-    await agent_service.ask("查资料", [], "Bearer token", user_id=seeded.stu_a.id)
+    await agent_service.ask("查资料", "Bearer token", user_id=seeded.stu_a.id)
 
     db.expire_all()
     turn = db.query(ChatTurn).one()
@@ -248,9 +253,7 @@ async def test_ask_records_failed_tool_message(monkeypatch, db, seeded):
 async def test_ask_records_error_turn_without_llm_key(monkeypatch, db, seeded):
     monkeypatch.setattr(settings, "LLM_API_KEY", "")
     try:
-        await agent_service.ask(
-            "你好", [], "Bearer token", user_id=seeded.stu_a.id
-        )
+        await agent_service.ask("你好", "Bearer token", user_id=seeded.stu_a.id)
     except BusinessException:
         pass
     else:  # pragma: no cover - 缺密钥时必须抛业务异常
@@ -272,14 +275,14 @@ async def test_stream_ask_records_tool_latency_and_usage(monkeypatch, db, seeded
     usage = {"input_tokens": 90, "output_tokens": 12, "total_tokens": 102}
     fake = FakeAgent(events=_stream_events(usage=usage))
     _patch_agent_deps(monkeypatch, fake)
+    conversation = conversation_service.create_conversation(db, seeded.stu_a.id)
 
     events = await _collect(
         agent_service.stream_ask(
             "明天有什么课",
-            [],
             "Bearer token",
             user_id=seeded.stu_a.id,
-            conversation_id="conv-stream",
+            conversation_id=conversation.id,
         )
     )
     assert events[-1]["type"] == "done"
@@ -287,7 +290,7 @@ async def test_stream_ask_records_tool_latency_and_usage(monkeypatch, db, seeded
     db.expire_all()
     turn = db.query(ChatTurn).one()
     assert turn.status == "success"
-    assert turn.conversation_id == "conv-stream"
+    assert turn.conversation_id == str(conversation.id)
     assert turn.answer == "明天没有课"
     assert turn.tools_called == ["get_my_schedules"]
     assert turn.prompt_tokens == 90
@@ -324,7 +327,7 @@ async def test_stream_ask_records_tool_error_payload(monkeypatch, db, seeded):
 
     await _collect(
         agent_service.stream_ask(
-            "查一下资料", [], "Bearer token", user_id=seeded.stu_a.id
+            "查一下资料", "Bearer token", user_id=seeded.stu_a.id
         )
     )
 
@@ -341,7 +344,7 @@ async def test_stream_ask_records_recursion_error_turn(monkeypatch, db, seeded):
 
     events = await _collect(
         agent_service.stream_ask(
-            "帮我排计划", [], "Bearer token", user_id=seeded.stu_a.id
+            "帮我排计划", "Bearer token", user_id=seeded.stu_a.id
         )
     )
     assert events[-1]["type"] == "error"
@@ -364,7 +367,7 @@ async def test_stream_ask_survives_observability_failure(monkeypatch, db, seeded
 
     events = await _collect(
         agent_service.stream_ask(
-            "明天有什么课", [], "Bearer token", user_id=seeded.stu_a.id
+            "明天有什么课", "Bearer token", user_id=seeded.stu_a.id
         )
     )
     assert events[-1]["type"] == "done"
@@ -380,14 +383,14 @@ async def test_stream_endpoint_records_turn_with_conversation_id(
 ):
     fake = FakeAgent(events=_stream_events())
     _patch_agent_deps(monkeypatch, fake)
+    conversation = conversation_service.create_conversation(db, seeded.stu_a.id)
 
     resp = await client.post(
         "/api/chat/stream",
         headers=seeded.aaa_headers,
         json={
             "question": "明天有什么课",
-            "history": [],
-            "conversation_id": "conv-http-1",
+            "conversation_id": conversation.id,
         },
     )
     assert resp.status_code == 200
@@ -396,23 +399,31 @@ async def test_stream_endpoint_records_turn_with_conversation_id(
     db.expire_all()
     turn = db.query(ChatTurn).one()
     assert turn.user_id == seeded.stu_a.id
-    assert turn.conversation_id == "conv-http-1"
+    assert turn.conversation_id == str(conversation.id)
     assert turn.status == "success"
 
 
-async def test_stream_endpoint_generates_conversation_id(client, seeded, db, monkeypatch):
+async def test_stream_endpoint_creates_conversation_when_missing(
+    client, seeded, db, monkeypatch
+):
     fake = FakeAgent(events=_stream_events())
     _patch_agent_deps(monkeypatch, fake)
 
-    await client.post(
+    resp = await client.post(
         "/api/chat/stream",
         headers=seeded.aaa_headers,
-        json={"question": "明天有什么课", "history": []},
+        json={"question": "明天有什么课"},
     )
+    done = parse_sse_events(resp.text)[-1]
+    assert done["type"] == "done"
 
     db.expire_all()
+    conversation = db.query(Conversation).one()
+    assert conversation.user_id == seeded.stu_a.id
+    assert conversation.title == "明天有什么课"
+    assert done["conversation_id"] == conversation.id
     turn = db.query(ChatTurn).one()
-    assert len(turn.conversation_id) == 32
+    assert turn.conversation_id == str(conversation.id)
 
 
 async def test_stream_endpoint_records_error_turn_when_llm_key_missing(
@@ -422,7 +433,7 @@ async def test_stream_endpoint_records_error_turn_when_llm_key_missing(
     await client.post(
         "/api/chat/stream",
         headers=seeded.aaa_headers,
-        json={"question": "你好", "history": []},
+        json={"question": "你好"},
     )
 
     db.expire_all()
@@ -435,6 +446,6 @@ async def test_chat_conversation_id_validation(client, seeded):
     resp = await client.post(
         "/api/chat/stream",
         headers=seeded.aaa_headers,
-        json={"question": "你好", "conversation_id": "c" * 65},
+        json={"question": "你好", "conversation_id": "not-a-number"},
     )
     assert resp.status_code == 422

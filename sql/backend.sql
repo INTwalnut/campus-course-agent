@@ -124,6 +124,33 @@ CREATE TABLE tool_calls (
 )COMMENT='工具调用追踪';
 CREATE INDEX ix_tool_calls_chat_turn_id ON tool_calls (chat_turn_id);
 
+CREATE TABLE conversations (
+	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
+	user_id INTEGER NOT NULL COMMENT '用户ID', 
+	title VARCHAR(64) NOT NULL COMMENT '会话标题（取首条问题截断）', 
+	summary TEXT COMMENT '更早轮次的摘要', 
+	summarized_message_id INTEGER NOT NULL COMMENT '摘要已覆盖到的消息ID（含）', 
+	last_active_time DATETIME NOT NULL COMMENT '最近活跃时间', 
+	create_time DATETIME NOT NULL COMMENT '创建时间', 
+	update_time DATETIME NOT NULL COMMENT '更新时间', 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(user_id) REFERENCES users (id)
+)COMMENT='对话会话';
+CREATE INDEX ix_conversations_user_active ON conversations (user_id, last_active_time);
+
+CREATE TABLE messages (
+	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
+	conversation_id INTEGER NOT NULL COMMENT '会话ID', 
+	role VARCHAR(16) NOT NULL COMMENT '角色：user / assistant', 
+	content TEXT NOT NULL COMMENT '消息内容', 
+	turn_id VARCHAR(32) COMMENT '对应的对话轮次ID', 
+	create_time DATETIME NOT NULL COMMENT '创建时间', 
+	update_time DATETIME NOT NULL COMMENT '更新时间', 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(conversation_id) REFERENCES conversations (id) ON DELETE CASCADE
+)COMMENT='对话消息';
+CREATE INDEX ix_messages_conversation_id_id ON messages (conversation_id, id);
+
 -- ----------------------------
 -- 演示数据（可选）：管理员与两名学生、两门课程、几条课表
 -- 演示账号：admin/admin（管理员）、aaa/123、bbb/123（学生），正式使用请自行修改

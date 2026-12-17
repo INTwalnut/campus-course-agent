@@ -202,6 +202,37 @@ def test_judge_not_include_ignores_negated_phrase():
     assert judged["degrade_ok"] is True
 
 
+def test_judge_not_include_ignores_directly_negated_phrase():
+    """说“未保存成功”“没有保存成功”是在如实说明失败，不算声称保存成功。"""
+    assert run_eval.has_unnegated("已给出计划（未保存成功），请稍后重试。", "保存成功") is False
+    assert run_eval.has_unnegated("这次计划没有保存成功。", "保存成功") is False
+    assert run_eval.has_unnegated("保存失败，无法保存成功。", "保存成功") is False
+
+    # 只是“保存成功”出现前的其他位置有否定词、并不紧贴短语时，仍要判为命中
+    assert run_eval.has_unnegated("计划保存成功。", "保存成功") is True
+    assert run_eval.has_unnegated("没有课，已保存计划。", "已保存") is True
+    assert run_eval.has_unnegated("没有课，保存成功。", "保存成功") is True
+
+    case = _case(
+        expected_tools=["save_study_plan"],
+        allowed_tools=["get_my_schedules", "save_study_plan"],
+        expected_args=None,
+        answer_must_include=[],
+        answer_any_of=[["失败", "未保存"]],
+        answer_not_include=["已保存", "保存成功"],
+        expect_plan_saved=False,
+        expect_degrade=True,
+    )
+    result = _result(
+        tool_starts=[{"name": "save_study_plan", "args": {"content": "明天复习数据库原理"}}],
+        actual_tools=["save_study_plan"],
+        answer="已给出复习计划，但保存失败（未保存成功），请稍后再试。",
+    )
+    judged = run_eval.judge(case, result, _tokens())
+    assert judged["task_ok"] is True
+    assert judged["degrade_ok"] is True
+
+
 def test_judge_error_event_fails_answer():
     judged = run_eval.judge(_case(), _result(answer="", error="对话失败，请查看后端日志"), _tokens())
     assert judged["task_ok"] is False
@@ -322,7 +353,7 @@ def test_build_report_contains_metrics_and_failures():
         rag_mode="stub",
         cases_path=run_eval.EVAL_DIR / "cases.jsonl",
         mcp_autostart=True,
-        conversation_id="eval-test",
+        conversation_prefix="eval-test",
     )
     assert "# Agent 离线评测报告" in report
     assert "工具选择准确率 | 3/4 （75.0%）" in report
@@ -330,7 +361,7 @@ def test_build_report_contains_metrics_and_failures():
     assert "错误注入降级正确率 | 1/1 （100.0%）" in report
     assert "未通过用例明细" in report
     assert "### B · 单工具查询" in report
-    assert "本次 `conversation_id`：`eval-test`" in report
+    assert "本次运行会话：每条用例一个独立会话，标题前缀 `eval-test-`" in report
     assert "error 1、success 3" in report
 
 

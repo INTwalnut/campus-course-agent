@@ -44,17 +44,18 @@ for path in (BACKEND_DIR, EVAL_DIR):
 
 from langchain_core.tools import StructuredTool  # noqa: E402
 from pydantic import BaseModel, ConfigDict  # noqa: E402
+from sqlalchemy import func  # noqa: E402
 
 from app.config import settings  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 from app.models.chat_turn import ChatTurn  # noqa: E402
 from app.models.course import Course  # noqa: E402
+from app.models.message import Message  # noqa: E402
 from app.models.schedule import Schedule  # noqa: E402
 from app.models.study_plan import StudyPlan  # noqa: E402
 from app.models.tool_call import ToolCall  # noqa: E402
 from app.models.user import User  # noqa: E402
-from app.schemas.chat import ChatMessage  # noqa: E402
-from app.services import agent_service  # noqa: E402
+from app.services import agent_service, conversation_service  # noqa: E402
 from app.utils.jwt import create_access_token  # noqa: E402
 from app.utils.password import hash_password  # noqa: E402
 from rag_stub import search as stub_search  # noqa: E402
@@ -231,6 +232,45 @@ def count_plans(user_id: int) -> int:
         db.close()
 
 
+def latest_turn_id(user_id: int) -> int:
+    """本次评测开始前该用户已有追踪记录的最大 ID，用于事后只统计本次写入。"""
+    db = SessionLocal()
+    try:
+        value = (
+            db.query(func.max(ChatTurn.id))
+            .filter(ChatTurn.user_id == user_id)
+            .scalar()
+        )
+        return int(value or 0)
+    finally:
+        db.close()
+
+
+def create_case_conversation(user_id: int, title: str, history: list[dict]) -> int:
+    """为单条用例创建独立会话，并把用例里的多轮 history 预置为服务端消息。
+
+    历史消息改由服务端按 conversation_id 读取，评测不能再直接把 history 传给
+    stream_ask，因此这里先落库，再让 Agent 走真实的上下文读取链路。
+    """
+    db = SessionLocal()
+    try:
+        conversation = conversation_service.create_conversation(
+            db, user_id, title=title
+        )
+        for item in history:
+            db.add(
+                Message(
+                    conversation_id=conversation.id,
+                    role=item["role"],
+                    content=item["content"],
+                )
+            )
+        db.commit()
+        return conversation.id
+    finally:
+        db.close()
+
+
 # ---------------------------------------------------------------- 工具替换（报错注入 / RAG 夹具）
 
 
@@ -323,7 +363,7 @@ def parse_events(chunks: list[str]) -> list[dict]:
     return events
 
 
-async def run_case(case: dict, ctx: SimpleNamespace, rag_mode: str, conversation_id: str) -> dict:
+async def run_case(case: dict, ctx: SimpleNamespace, rag_mode: str, conversation_id: int) -> dict:
     before_plans = count_plans(ctx.user_a_id)
     fault = case.get("fault") or {}
     original_loader = agent_service._load_mcp_tools
@@ -345,10 +385,8 @@ async def run_case(case: dict, ctx: SimpleNamespace, rag_mode: str, conversation
     started = time.perf_counter()
     chunks: list[str] = []
     try:
-        history = [ChatMessage(**item) for item in case.get("history", [])]
         async for chunk in agent_service.stream_ask(
             case["question"],
-            history,
             ctx.authorization,
             user_id=ctx.user_a_id,
             conversation_id=conversation_id,
@@ -378,7 +416,8 @@ async def run_case(case: dict, ctx: SimpleNamespace, rag_mode: str, conversation
     }
 
 
-# 否定语境：回答里说“这不代表明天没有课”是在如实降级，不能算作编造“没有课”
+# 否定语境：回答里说“这不代表明天没有课”是在如实降级，不能算作编造“没有课”；
+# 说“未保存成功”“没有保存成功”也不是在声称保存成功
 _NEGATION_MARKERS = (
     "不代表",
     "不表示",
@@ -391,16 +430,34 @@ _NEGATION_MARKERS = (
     "并非",
 )
 
+# 紧贴在短语前面的否定词（中间没有其他内容）：“未保存成功”“没有保存成功”“无法保存成功”
+_DIRECT_NEGATIONS = (
+    "未",
+    "没",
+    "没有",
+    "不",
+    "并非",
+    "无法",
+    "不能",
+    "未能",
+    "尚未",
+    "并未",
+    "不曾",
+)
+
 
 def has_unnegated(answer: str, text: str, window: int = 8) -> bool:
-    """回答中出现禁止短语，且不是被“不代表/不意味着”等否定语境修饰时返回 True。"""
+    """回答中出现禁止短语，且不是被否定语境修饰时返回 True。"""
     start = 0
     while True:
         idx = answer.find(text, start)
         if idx < 0:
             return False
         prefix = answer[max(0, idx - window) : idx]
-        if not any(marker in prefix for marker in _NEGATION_MARKERS):
+        negated = any(marker in prefix for marker in _NEGATION_MARKERS) or answer[
+            :idx
+        ].endswith(_DIRECT_NEGATIONS)
+        if not negated:
             return True
         start = idx + 1
 
@@ -503,12 +560,13 @@ def judge(case: dict, result: dict, tokens: dict[str, date]) -> dict:
 # ---------------------------------------------------------------- 数据库统计（可观测表）
 
 
-def collect_db_stats(conversation_id: str) -> dict:
+def collect_db_stats(since_turn_id: int, user_id: int) -> dict:
+    """统计本次评测写入的追踪记录（id 大于 since_turn_id 且属于评测用户）。"""
     db = SessionLocal()
     try:
         turns = (
             db.query(ChatTurn)
-            .filter(ChatTurn.conversation_id == conversation_id)
+            .filter(ChatTurn.user_id == user_id, ChatTurn.id > since_turn_id)
             .order_by(ChatTurn.id)
             .all()
         )
@@ -591,7 +649,7 @@ def build_report(
     rag_mode: str,
     cases_path: Path,
     mcp_autostart: bool,
-    conversation_id: str,
+    conversation_prefix: str,
 ) -> str:
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     rag_note = (
@@ -610,7 +668,10 @@ def build_report(
     lines.append(f"> 用例集：`{cases_path.name}`，共 {summary['total']} 条")
     lines.append("> 运行方式：进程内调用 `agent_service.stream_ask`，真实 LLM + 本地 MCP 服务"
                  + ("（脚本自动拉起 MCP 子进程）" if mcp_autostart else ""))
-    lines.append(f"> 本次 `conversation_id`：`{conversation_id}`（可在 `chat_turns` / `tool_calls` 中回查）")
+    lines.append(
+        f"> 本次运行会话：每条用例一个独立会话，标题前缀 `{conversation_prefix}-`"
+        "（可在 `conversations` / `messages` / `chat_turns` 中回查）"
+    )
     lines.append(f"> RAG 模式：{rag_note}")
     lines.append("")
     lines.append("## 指标总览")
@@ -773,7 +834,7 @@ def build_report(
         )
         lines.append(
             f"- 本轮延迟基线：P95 {db_stats['p95_latency_ms']} ms{token_part}；"
-            "P1-2 上下文裁剪与后续优化可用同一脚本复测对比。"
+            "后续优化可用同一脚本复测对比。"
         )
     lines.append(
         "- 评测结果与延迟均可在 `chat_turns` / `tool_calls` 中按 `conversation_id` 回查，"
@@ -869,10 +930,17 @@ async def run(args) -> int:
         mcp_proc = ensure_mcp_server(not args.no_mcp_autostart)
         ctx = seed_eval_data(today)
         run_stamp = datetime.now().strftime("%Y%m%d%H%M%S")
-        conversation_id = f"eval-{run_stamp}"
+        conversation_prefix = f"eval-{run_stamp}"
+        since_turn_id = latest_turn_id(ctx.user_a_id)
 
         results = []
         for index, case in enumerate(cases, start=1):
+            # 每条用例独立会话，避免上下文在用例之间串扰；多轮用例的 history 预置进消息表
+            conversation_id = create_case_conversation(
+                ctx.user_a_id,
+                f"{conversation_prefix}-{case['id']}",
+                case.get("history", []),
+            )
             result = await run_case(case, ctx, rag_mode, conversation_id)
             judged = judge(case, result, tokens)
             judged["category"] = case["category"]
@@ -888,7 +956,7 @@ async def run(args) -> int:
             )
 
         summary = summarize(results)
-        db_stats = collect_db_stats(conversation_id)
+        db_stats = collect_db_stats(since_turn_id, ctx.user_a_id)
         report = build_report(
             results,
             summary,
@@ -897,7 +965,7 @@ async def run(args) -> int:
             rag_mode=rag_mode,
             cases_path=cases_path,
             mcp_autostart=mcp_proc is not None,
-            conversation_id=conversation_id,
+            conversation_prefix=conversation_prefix,
         )
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(report, encoding="utf-8")

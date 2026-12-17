@@ -1,20 +1,20 @@
-from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-
-class ChatMessage(BaseModel):
-    """历史消息：用户消息或者助手的消息"""
-
-    role: Literal["user", "assistant"]
-    content: str
+from app.config import CHAT_QUESTION_MAX_LENGTH
 
 
 class ChatRequest(BaseModel):
-    """一次提问的请求"""
+    """一次提问的请求。
 
-    question: str = Field(min_length=1, description="用户问题")
-    history: list[ChatMessage] = Field(default_factory=list)
-    # 前端按页面会话生成并复用；不传时由后端生成，仅用于把同一会话的多轮串起来
-    conversation_id: str | None = Field(
-        default=None, max_length=64, description="会话ID（可选）"
+    历史消息由服务端按 conversation_id 从 messages 表读取，请求体不再接收
+    history；多余字段（例如旧版客户端传来的 history）会直接校验失败。
+    """
+
+    question: str = Field(
+        min_length=1, max_length=CHAT_QUESTION_MAX_LENGTH, description="用户问题"
     )
+    conversation_id: int | None = Field(
+        default=None, description="会话ID；不传则由后端新建会话"
+    )
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)

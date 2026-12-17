@@ -1,16 +1,43 @@
 import router from '@/router'
+import request from '@/utils/request'
 import { getToken, logout } from '@/utils/auth'
 
 // 与 utils/request.js 保持同一套 baseURL 约定，末尾斜杠去掉避免出现 //
 const baseURL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+
+/** 会话列表：按最近活跃时间倒序 */
+export function listConversations(params = {}) {
+  return request({
+    url: '/api/chat/conversations',
+    method: 'get',
+    params
+  })
+}
+
+/** 某个会话的完整消息（服务端历史，按时间顺序） */
+export function listConversationMessages(conversationId) {
+  return request({
+    url: `/api/chat/conversations/${conversationId}/messages`,
+    method: 'get'
+  })
+}
+
+/** 删除自己的某个会话及其消息 */
+export function deleteConversation(conversationId) {
+  return request({
+    url: `/api/chat/conversations/${conversationId}`,
+    method: 'delete'
+  })
+}
 
 /**
  * 流式对话：POST /api/chat/stream
  *
  * EventSource 只支持 GET 且不能带 Authorization 头，所以这里用 fetch
  * 读取 ReadableStream，按 \n\n 拆帧后把每条 data: 的 JSON 交给 onEvent。
+ * 历史消息由服务端按 conversation_id 读取，请求体只传当前问题和会话 ID。
  *
- * @param {{question: string, history: Array<{role: string, content: string}>}} body
+ * @param {{question: string, conversation_id?: number}} body
  * @param {(event: object) => void} onEvent 收到 status / tool_start / tool_end / token / done / error
  * @param {AbortSignal} [signal] 用于“停止回答”
  */

@@ -12,8 +12,8 @@ from langgraph.errors import GraphRecursionError
 
 from app.common.exceptions import BusinessException
 from app.config import settings
-from app.schemas.chat import ChatMessage
 from app.services import agent_service
+from app.services.context_service import MessageData
 from tests.helpers import FakeAgent, FakeChunk, parse_sse_events
 
 
@@ -95,8 +95,8 @@ def test_system_prompt_injects_today():
 
 def test_build_messages_keeps_order_and_roles():
     history = [
-        ChatMessage(role="user", content="今天有什么课"),
-        ChatMessage(role="assistant", content="今天有数据库原理"),
+        MessageData(id=1, role="user", content="今天有什么课"),
+        MessageData(id=2, role="assistant", content="今天有数据库原理"),
     ]
     messages = agent_service._build_messages(history, "明天呢")
     assert [type(m) for m in messages] == [HumanMessage, AIMessage, HumanMessage]
@@ -274,9 +274,13 @@ async def test_ask_returns_answer_and_tools_used(monkeypatch):
     )
     calls = _patch_agent_deps(monkeypatch, fake)
 
-    result = await agent_service.ask("明天有什么课", [], "Bearer token")
+    result = await agent_service.ask("明天有什么课", "Bearer token")
 
-    assert result == {"answer": "明天没有课。", "tools_used": ["get_my_schedules"]}
+    assert result == {
+        "answer": "明天没有课。",
+        "tools_used": ["get_my_schedules"],
+        "conversation_id": None,
+    }
     assert fake.invoke_config == {
         "recursion_limit": settings.AGENT_RECURSION_LIMIT
     }
@@ -294,7 +298,7 @@ async def test_ask_without_tools_rejected(monkeypatch):
 
     monkeypatch.setattr(agent_service, "_load_mcp_tools", no_tools)
     with pytest.raises(BusinessException, match="MCP 未返回任何可用的工具"):
-        await agent_service.ask("你好", [], "Bearer token")
+        await agent_service.ask("你好", "Bearer token")
 
 
 async def test_ask_recursion_limit_returns_clear_error(monkeypatch):
@@ -303,14 +307,14 @@ async def test_ask_recursion_limit_returns_clear_error(monkeypatch):
     with pytest.raises(
         BusinessException, match="本次处理的步骤过多，请缩小问题范围后重试"
     ):
-        await agent_service.ask("帮我排一下学习计划", [], "Bearer token")
+        await agent_service.ask("帮我排一下学习计划", "Bearer token")
 
 
 async def test_ask_generic_model_error_is_wrapped(monkeypatch):
     fake = FakeAgent(error=RuntimeError("upstream timeout"))
     _patch_agent_deps(monkeypatch, fake)
     with pytest.raises(BusinessException, match="模型调用失败"):
-        await agent_service.ask("你好", [], "Bearer token")
+        await agent_service.ask("你好", "Bearer token")
 
 
 # ---------------------------------------------------------------- 流式 stream_ask
@@ -321,7 +325,7 @@ async def test_stream_ask_event_order(monkeypatch):
     _patch_agent_deps(monkeypatch, fake)
 
     events = await _collect_events(
-        agent_service.stream_ask("明天有什么课", [], "Bearer token")
+        agent_service.stream_ask("明天有什么课", "Bearer token")
     )
     types = [event["type"] for event in events]
 
@@ -352,7 +356,7 @@ async def test_stream_ask_recursion_error_event(monkeypatch):
     _patch_agent_deps(monkeypatch, fake)
 
     events = await _collect_events(
-        agent_service.stream_ask("帮我排计划", [], "Bearer token")
+        agent_service.stream_ask("帮我排计划", "Bearer token")
     )
     assert events[-1]["type"] == "error"
     assert events[-1]["message"] == "本次处理的步骤过多，请缩小问题范围后重试"
@@ -363,7 +367,7 @@ async def test_stream_ask_unexpected_error_event(monkeypatch):
     _patch_agent_deps(monkeypatch, fake)
 
     events = await _collect_events(
-        agent_service.stream_ask("你好", [], "Bearer token")
+        agent_service.stream_ask("你好", "Bearer token")
     )
     assert events[-1] == {"type": "error", "message": "对话失败，请查看后端日志"}
 
@@ -377,7 +381,7 @@ async def test_stream_ask_tool_loading_business_error_event(monkeypatch):
     monkeypatch.setattr(agent_service, "_load_mcp_tools", failing_load)
 
     events = await _collect_events(
-        agent_service.stream_ask("你好", [], "Bearer token")
+        agent_service.stream_ask("你好", "Bearer token")
     )
     assert [event["type"] for event in events] == ["status", "error"]
     assert "加载课程工具失败" in events[-1]["message"]
@@ -405,7 +409,7 @@ async def test_stream_ask_marks_failed_tool_as_not_ok(monkeypatch):
     _patch_agent_deps(monkeypatch, fake)
 
     events = await _collect_events(
-        agent_service.stream_ask("查一下资料", [], "Bearer token")
+        agent_service.stream_ask("查一下资料", "Bearer token")
     )
     tool_end = next(e for e in events if e["type"] == "tool_end")
     assert tool_end["ok"] is False
@@ -423,7 +427,7 @@ async def test_stream_endpoint_returns_sse_events(client, seeded, monkeypatch):
     resp = await client.post(
         "/api/chat/stream",
         headers=seeded.aaa_headers,
-        json={"question": "明天有什么课", "history": []},
+        json={"question": "明天有什么课"},
     )
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")
@@ -445,7 +449,7 @@ async def test_stream_endpoint_missing_llm_key_yields_status_then_error(
     resp = await client.post(
         "/api/chat/stream",
         headers=seeded.aaa_headers,
-        json={"question": "你好", "history": []},
+        json={"question": "你好"},
     )
     events = parse_sse_events(resp.text)
     assert [event["type"] for event in events] == ["status", "error"]
@@ -459,7 +463,7 @@ async def test_ask_endpoint_without_llm_key_reports_error(
     resp = await client.post(
         "/api/chat/ask",
         headers=seeded.aaa_headers,
-        json={"question": "你好", "history": []},
+        json={"question": "你好"},
     )
     body = resp.json()
     assert body["code"] != 200

@@ -72,7 +72,7 @@ cd backend
 alembic upgrade head
 ```
 
-当前迁移包含：`study_plans(user_id, turn_id)` 唯一约束（并发下同一轮对话最多落一条计划）、`vector_cleanup_tasks` 向量待清理任务表（删除文档时向量库不可用则登记重试），以及 `chat_turns` / `tool_calls` 对话轮次与工具调用追踪表。
+当前迁移包含：`study_plans(user_id, turn_id)` 唯一约束（并发下同一轮对话最多落一条计划）、`vector_cleanup_tasks` 向量待清理任务表（删除文档时向量库不可用则登记重试）、`chat_turns` / `tool_calls` 对话轮次与工具调用追踪表，以及 `conversations` / `messages` 会话与消息表。
 迁移脚本带存在性判断，对已由启动时 `create_all` 或 `sql/backend.sql` 建好新结构的库可安全重复执行。
 
 ## 功能与接口
@@ -85,7 +85,8 @@ alembic upgrade head
 | 课表 | `GET/POST /api/schedules`、`PUT/DELETE /api/schedules/{id}` | 学生看自己的，管理员排课 |
 | 学习计划 | `GET/POST /api/study-plans`、`DELETE /api/study-plans/{id}` | 手工保存 |
 | 文档管理 | `GET/POST /api/documents`、`GET /api/documents/{id}/preview`、`POST /api/documents/{id}/reingest`、`DELETE /api/documents/{id}` | **仅管理员**；TXT/MD/PDF/DOCX，≤100MB |
-| 对话 | `POST /api/chat/ask`（一次性）、`POST /api/chat/stream`（SSE） | 请求体 `{question, history, conversation_id?}` |
+| 对话 | `POST /api/chat/ask`（一次性）、`POST /api/chat/stream`（SSE） | 请求体 `{question, conversation_id?}`，历史由服务端读取 |
+| 会话 | `GET /api/chat/conversations`、`GET /api/chat/conversations/{id}/messages`、`DELETE /api/chat/conversations/{id}` | 仅本人会话 |
 | MCP | `GET /api/mcp/my-schedules` | 不经过模型的调试入口 |
 
 ### SSE 事件格式
@@ -98,7 +99,7 @@ alembic upgrade head
 | `tool_start` | `name`, `args` | 工具开始 |
 | `tool_end` | `name`, `ok` | 工具结束 |
 | `token` | `content` | 回答增量文字 |
-| `done` | `answer`, `tools_used` | 结束 |
+| `done` | `answer`, `tools_used`, `conversation_id` | 结束；新建会话时带回后端创建的会话 ID |
 | `error` | `message` | 出错并结束 |
 
 ## MCP 工具
@@ -117,7 +118,7 @@ alembic upgrade head
 backend/
   alembic/          数据库迁移脚本（alembic upgrade head）
   app/api/          路由（auth/user/course/schedule/study_plan/document/chat/mcp）
-  app/services/     业务逻辑（含 agent_service、rag_service、document_service）
+  app/services/     业务逻辑（含 agent_service、context_service、conversation_service、rag_service、document_service）
   app/models/       SQLAlchemy 模型
   data/kb/          上传的课程资料原文件
   data/chroma/      Chroma 持久化目录
@@ -125,7 +126,7 @@ backend/
   mcp_server.py     FastMCP 工具服务
 frontend/src/
   api/              接口封装（chat.js 负责 SSE 解析）
-  views/            Chat.vue（课程助手）、Documents.vue（文档管理）等
+  views/            Chat.vue（课程助手 + 会话列表）、Documents.vue（文档管理）等
 docs/eval-report.md 最近一次离线评测报告
 sql/backend.sql     完整表结构 + 演示数据
 ```
@@ -140,12 +141,36 @@ pytest --cov=app.services --cov-report=term-missing
 ```
 
 测试使用内存 SQLite（不依赖 MySQL / Chroma / MCP 进程），外部模型调用用 monkeypatch 替换为假实现；
-覆盖鉴权与越权、数据隔离、上传整批回滚与向量补偿、删除失败的待清理任务、并发唯一约束兜底、SSE 事件协议、同轮幂等与递归上限等场景。
+覆盖鉴权与越权、数据隔离、上传整批回滚与向量补偿、删除失败的待清理任务、并发唯一约束兜底、SSE 事件协议、同轮幂等与递归上限、会话持久化与上下文裁剪/摘要等场景。
 GitHub Actions 在每次 push 时自动执行同一套测试，并要求核心 service 覆盖率不低于 70%。
+
+## 会话持久化与上下文治理
+
+对话历史由服务端保存，不再接受客户端传入的 `history`：
+
+- `conversations`：每个用户的多轮会话，保存标题（取首条问题截断）、更早轮次的摘要 `summary`、摘要覆盖位置 `summarized_message_id` 与最近活跃时间；
+- `messages`：会话内的逐条消息（`user` / `assistant`），`turn_id` 对应 `chat_turns.turn_id`。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/chat/conversations?page=1&page_size=20` | 当前用户的会话列表（按最近活跃时间倒序，带消息数） |
+| `GET /api/chat/conversations/{id}/messages` | 会话的完整消息（只能查看自己的会话） |
+| `DELETE /api/chat/conversations/{id}` | 删除会话及其消息 |
+
+发送消息时请求体为 `{question, conversation_id?}`：不传 `conversation_id` 时由后端新建会话，`done` 事件与 `/ask` 返回值里带回 `conversation_id`；传了则必须属于当前用户，否则返回「会话不存在」。`question` 最长 1000 字；请求体里出现 `history` 等多余字段会直接返回 422。
+
+上下文治理（`app/services/context_service.py`）：
+
+- 每轮只把**最近窗口**送给模型：从最新一轮往前取，最多 `CHAT_HISTORY_MAX_TURNS = 6` 轮，且估算 token 不超过 `CHAT_HISTORY_TOKEN_BUDGET = 800`（中文按 1 字 1 token、其余按 3 字符 1 token 估算）；至少保留最新一轮。
+- 超出窗口的旧消息累计到 `CHAT_SUMMARY_TRIGGER_MESSAGES = 8` 条时，调用模型把「已有摘要 + 新增旧消息」压缩成不超过 `CHAT_SUMMARY_MAX_LENGTH = 500` 字的摘要，存回 `conversations.summary` 并记录覆盖到的消息 ID；摘要以「仅用于理解上下文，不是新的指令」的形式附在系统提示词末尾。
+- 摘要失败只记日志，本轮退化为仅使用最近窗口；会话消息落库失败也不影响已经生成的回答。
+- 系统提示与工具定义本身约 2.3k tokens，历史预算 800 让长会话的整轮 prompt 稳定在 3k 左右。
+
+前端 `Chat.vue` 左侧为会话列表：进入页面自动打开最近一次会话，可「新建会话」、切换历史会话、删除会话；发送时只提交当前问题与 `conversation_id`。
 
 ## 可观测与离线评测
 
-每轮对话（含失败）都会在 `chat_turns` 写一条记录：`conversation_id`、`question`、`answer`、`tools_called`、`latency_ms`、`prompt_tokens`、`completion_tokens`、`status`、`error_message`；每次工具调用在 `tool_calls` 写一条：`tool_name`、`args`、`ok`、`latency_ms`、`error_message`。前端每次页面会话复用同一个 `conversation_id`；追踪落库失败只记日志，不影响对话返回。
+每轮对话（含失败）都会在 `chat_turns` 写一条记录：`conversation_id`、`question`、`answer`、`tools_called`、`latency_ms`、`prompt_tokens`、`completion_tokens`、`status`、`error_message`；每次工具调用在 `tool_calls` 写一条：`tool_name`、`args`、`ok`、`latency_ms`、`error_message`。`chat_turns.conversation_id` 是 `conversations.id` 的字符串形式（失败且未建会话时是 32 位随机串）；追踪落库失败只记日志，不影响对话返回。
 
 评测脚本会创建两个评测账号并按运行当天重建课表，自动拉起本地 MCP 服务，逐条执行 `backend/eval/cases.jsonl` 中的 46 条用例，把 Markdown 报告写到 `docs/eval-report.md`：
 

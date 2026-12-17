@@ -74,3 +74,15 @@ KB_SEARCH_TOP_K = 3
 
 # 单条学习计划内容的长度上限
 STUDY_PLAN_MAX_LENGTH = 2000
+
+# 单条用户问题的最大长度（与前端输入框保持一致）
+CHAT_QUESTION_MAX_LENGTH = 1000
+
+# 对话上下文治理：历史消息的 token 预算与最多保留的轮数（1 轮 = 1 问 + 1 答）
+# 系统提示与工具定义本身约 2.3k tokens，历史预算 800 可让整轮 prompt 稳定在 3k 左右
+CHAT_HISTORY_TOKEN_BUDGET = 800
+CHAT_HISTORY_MAX_TURNS = 6
+# 超出最近窗口的旧消息累计到该条数（4 轮）时，调用模型生成或更新会话摘要
+CHAT_SUMMARY_TRIGGER_MESSAGES = 8
+# 摘要正文的最大字符数
+CHAT_SUMMARY_MAX_LENGTH = 500
