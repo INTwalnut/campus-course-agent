@@ -1,3 +1,4 @@
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.common.exceptions import BusinessException
@@ -40,13 +41,24 @@ def create_study_plan(
     return StudyPlanResponse.model_validate(row)
 
 
+def _find_plan_by_turn(db: Session, user_id: int, turn_id: str) -> StudyPlan | None:
+    """按「用户 + 轮次」查已保存的计划。"""
+    return (
+        db.query(StudyPlan)
+        .filter(StudyPlan.user_id == user_id, StudyPlan.turn_id == turn_id)
+        .first()
+    )
+
+
 def create_plan_for_turn(
     db: Session, user_id: int, content: str, turn_id: str
 ) -> StudyPlan:
     """MCP 工具保存学习计划：同一轮对话最多落一条。
 
-    turn_id 由后端在每轮对话开始前生成并随工具请求传入，因此
-    即使用户反复说“保存”，本轮也只会有第一条成功写入。
+    turn_id 由后端在每轮对话开始前生成并随工具请求传入。应用层先查一次
+    给出友好提示；并发下两个请求可能同时通过检查，此时由 (user_id, turn_id)
+    唯一约束兜底：后提交的事务会抛 IntegrityError，回滚后回查并按同样的
+    业务结果返回，不会落两条，也不会把数据库异常抛成 500。
     """
     text = (content or "").strip()
     if not text:
@@ -54,17 +66,21 @@ def create_plan_for_turn(
     if len(text) > STUDY_PLAN_MAX_LENGTH:
         raise BusinessException(message=f"计划内容不能超过{STUDY_PLAN_MAX_LENGTH}字")
 
-    exists = (
-        db.query(StudyPlan)
-        .filter(StudyPlan.user_id == user_id, StudyPlan.turn_id == turn_id)
-        .first()
-    )
-    if exists:
+    if _find_plan_by_turn(db, user_id, turn_id) is not None:
         raise BusinessException(message="本轮对话已保存过学习计划，请不要重复保存")
 
     row = StudyPlan(user_id=user_id, content=text, turn_id=turn_id)
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        # 唯一约束冲突说明另一个并发请求已经写入；回查确认后给出同一业务提示
+        if _find_plan_by_turn(db, user_id, turn_id) is not None:
+            raise BusinessException(
+                message="本轮对话已保存过学习计划，请不要重复保存"
+            ) from exc
+        raise
     db.refresh(row)
     return row
 

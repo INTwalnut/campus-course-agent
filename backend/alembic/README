@@ -1,0 +1,14 @@
+# 数据库迁移（Alembic）
+
+数据库地址与模型元数据都从 `app` 读取，无需在这里重复填写连接串。
+
+在 `backend/` 目录、激活虚拟环境后执行：
+
+```powershell
+alembic upgrade head        # 升级到最新结构
+alembic downgrade -1        # 回退一个版本
+alembic revision -m "说明"  # 新建一个空迁移脚本
+```
+
+说明：项目启动时仍会用 `Base.metadata.create_all` 自动建表；迁移脚本里带存在性判断，
+对已经由 `create_all` 或 `sql/backend.sql` 建好新结构的库可以安全执行。

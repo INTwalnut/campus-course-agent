@@ -168,13 +168,34 @@ def _sse(event_type: str, data: dict) -> str:
     return f"data: {payload}\n\n"
 
 
-def _tool_ok(output) -> bool:
-    """工具自身返回 error 时视为失败，供前端区分成功与失败。"""
-    if isinstance(output, str):
-        return '"error"' not in output and "'error'" not in output
+def _tool_payload(output):
+    """取出工具返回的载荷：字符串/字典原样返回，对象则读 content（兼容文本块列表）。"""
+    if isinstance(output, (str, dict)):
+        return output
     content = getattr(output, "content", None)
-    if isinstance(content, str):
-        return '"error"' not in content and "'error'" not in content
+    if isinstance(content, list):
+        # 新版消息格式里 content 可能是 [{"type": "text", "text": "..."}] 之类的块列表
+        content = "".join(
+            block.get("text", "") if isinstance(block, dict) else str(block)
+            for block in content
+        )
+    return content
+
+
+def _tool_ok(output) -> bool:
+    """工具自身返回 error 字段时视为失败，供前端区分成功与失败。
+
+    先按 JSON 解析再检查顶层是否含 error 字段；正文里出现 "error" 字样
+    （例如资料片段讨论错误处理）不算失败，非 JSON 文本也不当作失败。
+    """
+    payload = _tool_payload(output)
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            return True
+    if isinstance(payload, dict):
+        return "error" not in payload
     return True
 
 

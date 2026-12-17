@@ -152,12 +152,18 @@ def test_read_result_rejects_incomplete_final_answer(messages):
     "output, expected",
     [
         ('{"items": [], "count": 0}', True),
-        ("{'saved': True}", True),
+        ('{"saved": true}', True),
         ('{"error": "MCP 服务不可用", "items": []}', False),
-        ("{'error': '查询失败'}", False),
+        ('{"error": "查询失败"}', False),
+        # 正文里出现 "error" 字样不算工具失败（旧实现按子串匹配会误判）
+        ('{"items": [{"content": "捕获 error 后重试", "source": "a.md"}]}', True),
+        ("工具原始文本，不是 JSON", True),
+        ({"items": []}, True),
+        ({"error": "boom"}, False),
+        (None, True),
     ],
 )
-def test_tool_ok_judges_string_payload(output, expected):
+def test_tool_ok_judges_json_payload(output, expected):
     assert agent_service._tool_ok(output) is expected
 
 
@@ -168,6 +174,13 @@ def test_tool_ok_reads_content_attribute():
 
     assert agent_service._tool_ok(Output('{"items": [], "count": 1}')) is True
     assert agent_service._tool_ok(Output('{"error": "boom"}')) is False
+    assert (
+        agent_service._tool_ok(
+            Output([{"type": "text", "text": '{"error": "boom"}'}])
+        )
+        is False
+    )
+    assert agent_service._tool_ok(Output({"saved": True})) is True
     assert agent_service._tool_ok(None) is True
 
 

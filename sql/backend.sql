@@ -1,6 +1,7 @@
 -- 校园课程智能助手：完整表结构
 -- 说明：项目启动时 Base.metadata.create_all 也会自动建表；
 --       本文件便于手工初始化或对照检查，直接整段执行即可。
+--       已有数据库的增量结构变更见 backend/alembic/versions/（alembic upgrade head）。
 
 SET NAMES utf8mb4;
 CREATE TABLE users (
@@ -54,8 +55,21 @@ CREATE TABLE study_plans (
 	create_time DATETIME NOT NULL COMMENT '创建时间', 
 	update_time DATETIME NOT NULL COMMENT '更新时间', 
 	PRIMARY KEY (id), 
+	CONSTRAINT uq_study_plans_user_turn UNIQUE (user_id, turn_id), 
 	FOREIGN KEY(user_id) REFERENCES users (id)
 )COMMENT='学习计划';
+
+CREATE TABLE vector_cleanup_tasks (
+	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 
+	doc_id INTEGER NOT NULL COMMENT '待清理的文档ID', 
+	original_name VARCHAR(255) NOT NULL COMMENT '原始文件名（便于排查）', 
+	attempts INTEGER NOT NULL COMMENT '已尝试清理次数', 
+	last_error VARCHAR(500) COMMENT '最近一次失败原因', 
+	create_time DATETIME NOT NULL COMMENT '创建时间', 
+	update_time DATETIME NOT NULL COMMENT '更新时间', 
+	PRIMARY KEY (id), 
+	UNIQUE (doc_id)
+)COMMENT='向量待清理任务';
 
 CREATE TABLE kb_documents (
 	id INTEGER NOT NULL COMMENT '主键ID' AUTO_INCREMENT, 

@@ -2,7 +2,6 @@
 
 import logging
 import os
-import shutil
 import time
 import uuid
 from pathlib import Path
@@ -17,10 +16,14 @@ from app.config import (
     MAX_FILE_SIZE,
 )
 from app.models.kb_document import KbDocument
+from app.models.vector_cleanup_task import VectorCleanupTask
 from app.schemas.document import DocumentPreviewResponse
 from app.services import rag_service
 
 logger = logging.getLogger(__name__)
+
+# 分块写盘的大小：避免一次性把大文件读进内存
+COPY_CHUNK_SIZE = 1024 * 1024
 
 
 def document_path(rel_path: str) -> Path:
@@ -46,16 +49,65 @@ def _disk_name(ext: str) -> str:
     return f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}{ext}"
 
 
+def _upload_size(upload: UploadFile) -> int:
+    """不落盘量出上传文件大小：跳到末尾取位置后再回到开头。"""
+    upload.file.seek(0, os.SEEK_END)
+    size = upload.file.tell()
+    upload.file.seek(0)
+    return size
+
+
+def _save_upload(upload: UploadFile, path: Path, original_name: str) -> int:
+    """分块写盘并实时累计大小；超过上限立即中止（外层负责清理半成品文件）。"""
+    written = 0
+    with open(path, "wb") as target:
+        while True:
+            chunk = upload.file.read(COPY_CHUNK_SIZE)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > MAX_FILE_SIZE:
+                raise BusinessException(
+                    message=f"文件不能超过 {MAX_FILE_SIZE // 1024 // 1024}MB："
+                    f"{original_name}"
+                )
+            target.write(chunk)
+    return written
+
+
+def _clear_cleanup_task(db: Session, doc_id: int) -> None:
+    """向量已确认清理（或重新入库）后，删掉对应的待清理任务。"""
+    db.query(VectorCleanupTask).filter(VectorCleanupTask.doc_id == doc_id).delete()
+
+
+def _record_cleanup_task(db: Session, row: KbDocument, error: Exception) -> None:
+    """登记待清理任务；同一 doc_id 重复失败时累加次数并刷新失败原因。"""
+    task = (
+        db.query(VectorCleanupTask)
+        .filter(VectorCleanupTask.doc_id == row.id)
+        .first()
+    )
+    if task is None:
+        task = VectorCleanupTask(
+            doc_id=row.id, original_name=row.original_name, attempts=0
+        )
+        db.add(task)
+    task.attempts += 1
+    task.last_error = str(error)[:500]
+
+
 def upload_documents(db: Session, files: list[UploadFile]) -> list[KbDocument]:
     """保存上传的文件并立即入库。
 
     整批要么全部成功，要么全部回滚：任一文件校验或入库失败时，
-    已落盘的文件与已写入的向量都会被清理，避免出现「列表里有、检索不到」。
+    已写入的向量逐个 delete_by_doc_id 补偿，已落盘的文件与数据库记录一并清理，
+    避免出现「列表里有、检索不到」或「列表里没有、向量还在」。
     """
     if not files:
         raise BusinessException(message="请选择要上传的文件")
 
     saved_paths: list[Path] = []
+    ingested_doc_ids: list[int] = []
     rows: list[KbDocument] = []
     names: set[str] = set()
 
@@ -83,13 +135,8 @@ def upload_documents(db: Session, files: list[UploadFile]) -> list[KbDocument]:
             if exists:
                 raise BusinessException(message=f"已存在同名文档：{original_name}")
 
-            disk_name = _disk_name(ext)
-            path = KB_DIR / disk_name
-            with open(path, "wb") as target:
-                shutil.copyfileobj(upload.file, target)
-            saved_paths.append(path)
-
-            size = path.stat().st_size
+            # 先 seek 量大小再落盘：空文件或超限文件不会在磁盘留下半成品
+            size = _upload_size(upload)
             if size == 0:
                 raise BusinessException(message=f"文件不能为空：{original_name}")
             if size > MAX_FILE_SIZE:
@@ -98,11 +145,16 @@ def upload_documents(db: Session, files: list[UploadFile]) -> list[KbDocument]:
                     f"{original_name}"
                 )
 
+            disk_name = _disk_name(ext)
+            path = KB_DIR / disk_name
+            saved_paths.append(path)  # 先登记，写盘中途失败也能被清理
+            written = _save_upload(upload, path, original_name)
+
             row = KbDocument(
                 original_name=original_name,
                 disk_name=disk_name,
                 rel_path=disk_name,
-                size=size,
+                size=written,
                 ext=ext,
                 ingested=False,
             )
@@ -122,6 +174,7 @@ def upload_documents(db: Session, files: list[UploadFile]) -> list[KbDocument]:
                     message=f"{row.original_name} 入库失败：{exc.message}"
                 ) from exc
             row.ingested = True
+            ingested_doc_ids.append(row.id)
 
         db.commit()
         for row in rows:
@@ -129,6 +182,14 @@ def upload_documents(db: Session, files: list[UploadFile]) -> list[KbDocument]:
         return rows
     except Exception:
         db.rollback()
+        # 补偿：已写入的向量逐个删除；补偿本身失败只记日志，不覆盖原始异常
+        for doc_id in ingested_doc_ids:
+            try:
+                rag_service.delete_by_doc_id(doc_id)
+            except Exception:
+                logger.warning(
+                    "回滚补偿删除向量失败：doc_id=%s", doc_id, exc_info=True
+                )
         for path in saved_paths:
             try:
                 path.unlink(missing_ok=True)
@@ -149,19 +210,33 @@ def reingest_document(db: Session, doc_id: int) -> KbDocument:
             message=f"{row.original_name} 重新入库失败：{exc.message}"
         ) from exc
     row.ingested = True
+    _clear_cleanup_task(db, row.id)
     db.commit()
     db.refresh(row)
     return row
 
 
 def delete_document(db: Session, doc_id: int) -> None:
-    """删除文档：先清理向量，再删记录与磁盘文件。"""
+    """删除文档：先清理向量，再删记录与磁盘文件。
+
+    向量清理失败时保留记录与磁盘文件，把 ingested 置为 False 并登记待清理任务，
+    管理员稍后再次删除即可重试；重试成功后待清理任务一并删除。
+    """
     row = get_document(db, doc_id)
     try:
         rag_service.delete_by_doc_id(row.id)
-    except Exception:
-        # 向量服务暂时不可用不应阻塞删除；残留片段会在下次重建集合时清掉
-        logger.warning("删除向量失败，继续删除文档记录：doc_id=%s", doc_id)
+    except Exception as exc:
+        logger.warning(
+            "删除向量失败，文档标记为待清理：doc_id=%s", doc_id, exc_info=True
+        )
+        row.ingested = False
+        _record_cleanup_task(db, row, exc)
+        db.commit()
+        raise BusinessException(
+            message="向量库暂不可用，文档已标记为待清理，请稍后重试删除"
+        ) from exc
+
+    _clear_cleanup_task(db, row.id)
 
     path = document_path(row.rel_path)
     if path.is_file():

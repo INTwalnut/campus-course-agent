@@ -19,7 +19,7 @@ MCP 没启动时助手仍能对话，但调用工具会失败，并明确提示�
 
 ```powershell
 # 0) 数据库：确保 MySQL 里有 campus_course_agent 库（表会在启动时自动创建）
-#    需要初始化数据时执行 sql/backend.sql
+#    需要初始化数据时执行 sql/backend.sql；已有库升级结构执行 alembic upgrade head
 
 cd backend
 .\.venv\Scripts\Activate.ps1
@@ -62,6 +62,19 @@ npm run dev
 
 > 没有配置 `EMBEDDING_API_KEY` 时，文档上传会明确报「未配置 EMBEDDING_API_KEY」；此时列表与预览仍可用，只是不能入库检索。
 
+## 数据库迁移
+
+结构变更由 Alembic 管理（`backend/alembic/versions/`），已有数据库升级到最新结构：
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+alembic upgrade head
+```
+
+当前迁移包含：`study_plans(user_id, turn_id)` 唯一约束（并发下同一轮对话最多落一条计划），以及 `vector_cleanup_tasks` 向量待清理任务表（删除文档时向量库不可用则登记重试）。
+迁移脚本带存在性判断，对已由启动时 `create_all` 或 `sql/backend.sql` 建好新结构的库可安全重复执行。
+
 ## 功能与接口
 
 | 模块 | 接口 | 说明 |
@@ -102,6 +115,7 @@ npm run dev
 
 ```
 backend/
+  alembic/          数据库迁移脚本（alembic upgrade head）
   app/api/          路由（auth/user/course/schedule/study_plan/document/chat/mcp）
   app/services/     业务逻辑（含 agent_service、rag_service、document_service）
   app/models/       SQLAlchemy 模型
@@ -124,7 +138,7 @@ pytest --cov=app.services --cov-report=term-missing
 ```
 
 测试使用内存 SQLite（不依赖 MySQL / Chroma / MCP 进程），外部模型调用用 monkeypatch 替换为假实现；
-覆盖鉴权与越权、数据隔离、上传整批回滚、SSE 事件协议、同轮幂等与递归上限等场景。
+覆盖鉴权与越权、数据隔离、上传整批回滚与向量补偿、删除失败的待清理任务、并发唯一约束兜底、SSE 事件协议、同轮幂等与递归上限等场景。
 GitHub Actions 在每次 push 时自动执行同一套测试，并要求核心 service 覆盖率不低于 70%。
 
 ## 常见问题

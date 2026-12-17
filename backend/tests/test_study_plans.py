@@ -1,6 +1,7 @@
-"""学习计划测试：数据隔离、内容校验与同轮幂等（turn_id）。"""
+"""学习计划测试：数据隔离、内容校验、同轮幂等（turn_id）与唯一约束兜底。"""
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.common.exceptions import BusinessException
 from app.models.study_plan import StudyPlan
@@ -131,3 +132,75 @@ def test_manual_plans_with_null_turn_id_not_limited(db, seeded):
         .count()
     )
     assert count == 2
+
+
+def test_unique_constraint_blocks_duplicate_user_turn(db, seeded):
+    """绕过应用层检查直接插两条，数据库唯一约束也会拦住第二条。"""
+    turn_id = "e" * 32
+    db.add(StudyPlan(user_id=seeded.stu_a.id, content="第一条", turn_id=turn_id))
+    db.commit()
+
+    db.add(StudyPlan(user_id=seeded.stu_a.id, content="第二条", turn_id=turn_id))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+
+    count = (
+        db.query(StudyPlan)
+        .filter(StudyPlan.user_id == seeded.stu_a.id, StudyPlan.turn_id == turn_id)
+        .count()
+    )
+    assert count == 1
+
+
+def test_unique_constraint_allows_multiple_null_turn_ids(db, seeded):
+    """唯一约束包含可空的 turn_id：多条手工计划（turn_id 为 NULL）互不冲突。"""
+    db.add_all(
+        [
+            StudyPlan(user_id=seeded.stu_a.id, content="手工计划 A"),
+            StudyPlan(user_id=seeded.stu_a.id, content="手工计划 B"),
+        ]
+    )
+    db.commit()
+    count = (
+        db.query(StudyPlan)
+        .filter(StudyPlan.user_id == seeded.stu_a.id, StudyPlan.turn_id.is_(None))
+        .count()
+    )
+    assert count == 2
+
+
+def test_create_plan_for_turn_handles_concurrent_unique_conflict(
+    db, seeded, monkeypatch
+):
+    """模拟并发：存在性检查没看到对方，提交时撞上唯一约束，返回业务提示而非 500。"""
+    turn_id = "f" * 32
+    # 另一个并发请求已经先落库
+    db.add(StudyPlan(user_id=seeded.stu_a.id, content="并发写入", turn_id=turn_id))
+    db.commit()
+
+    real_find = study_plan_service._find_plan_by_turn
+    calls = {"count": 0}
+
+    def racing_find(session, user_id, tid):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return None  # 模拟两个请求同时通过存在性检查
+        return real_find(session, user_id, tid)
+
+    monkeypatch.setattr(study_plan_service, "_find_plan_by_turn", racing_find)
+
+    with pytest.raises(BusinessException, match="本轮对话已保存过学习计划"):
+        study_plan_service.create_plan_for_turn(
+            db, seeded.stu_a.id, "后到写入", turn_id
+        )
+
+    # 第一次检查 + 冲突回滚后的回查
+    assert calls["count"] == 2
+    rows = (
+        db.query(StudyPlan)
+        .filter(StudyPlan.user_id == seeded.stu_a.id, StudyPlan.turn_id == turn_id)
+        .all()
+    )
+    assert len(rows) == 1
+    assert rows[0].content == "并发写入"
